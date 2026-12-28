@@ -1,0 +1,26 @@
+from django.contrib import admin
+from clinic.models import Clinic, Doctor, DoctorSchedule
+
+# Register your models here.
+
+
+@admin.register(Clinic)
+class ClinicAdmin(admin.ModelAdmin):
+    list_display = ('name', 'code', 'phone', 'is_active')
+    search_fields = ('name', 'code')
+    list_filter = ('is_active',)
+
+
+@admin.register(Doctor)
+class DoctorAdmin(admin.ModelAdmin):
+    list_display = ('name', 'clinic', 'specialty', 'consultation_fee', 'is_active')
+    search_fields = ('user__first_name', 'user__last_name', 'user__email', 'specialty')
+    list_filter = ('clinic', 'specialty', 'is_active')
+    list_select_related = ('user', 'clinic')
+
+
+@admin.register(DoctorSchedule)
+class DoctorScheduleAdmin(admin.ModelAdmin):
+    list_display = ('doctor', 'weekday', 'start_time', 'end_time', 'slot_minutes', 'room', 'is_active')
+    list_filter = ('weekday', 'is_active')
+    list_select_related = ('doctor__user', 'doctor__clinic')
