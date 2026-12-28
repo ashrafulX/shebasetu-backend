@@ -21,6 +21,30 @@ class Clinic(models.Model):
         return self.name
 
 
+class Branch(models.Model):
+    clinic = models.ForeignKey(
+        Clinic,
+        on_delete=models.PROTECT,
+        related_name='branches',
+    )
+    name = models.CharField(max_length=100)
+    code = models.CharField(max_length=16, unique=True)
+    address = models.TextField()
+    phone = models.CharField(max_length=15)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['name']
+        verbose_name_plural = 'branches'
+        constraints = [
+            models.UniqueConstraint(fields=['clinic', 'name'], name='unique_branch_per_clinic'),
+        ]
+
+    def __str__(self):
+        return f'{self.name} ({self.clinic.name})'
+
+
 class Doctor(models.Model):
     user = models.OneToOneField(
         settings.AUTH_USER_MODEL,
@@ -30,6 +54,13 @@ class Doctor(models.Model):
     clinic = models.ForeignKey(
         Clinic,
         on_delete=models.PROTECT,
+        related_name='doctors',
+    )
+    branch = models.ForeignKey(
+        Branch,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
         related_name='doctors',
     )
     specialty = models.CharField(max_length=100, db_index=True)

@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from clinic.models import Clinic, Doctor, DoctorLeave, DoctorSchedule
+from clinic.models import Branch, Clinic, Doctor, DoctorLeave, DoctorSchedule
 
 
 class ClinicSerializer(serializers.ModelSerializer):
@@ -9,6 +9,15 @@ class ClinicSerializer(serializers.ModelSerializer):
     class Meta:
         model = Clinic
         fields = ['id', 'name', 'code', 'address', 'phone', 'is_active', 'doctor_count', 'created_at']
+        read_only_fields = ['is_active', 'created_at']
+
+
+class BranchSerializer(serializers.ModelSerializer):
+    clinic_name = serializers.CharField(source='clinic.name', read_only=True)
+
+    class Meta:
+        model = Branch
+        fields = ['id', 'clinic', 'clinic_name', 'name', 'code', 'address', 'phone', 'is_active', 'created_at']
         read_only_fields = ['is_active', 'created_at']
 
 
@@ -23,12 +32,13 @@ class DoctorScheduleInlineSerializer(serializers.ModelSerializer):
 class DoctorSerializer(serializers.ModelSerializer):
     name = serializers.CharField(read_only=True)
     clinic_name = serializers.CharField(source='clinic.name', read_only=True)
+    branch_name = serializers.CharField(source='branch.name', default=None, read_only=True)
     schedules = DoctorScheduleInlineSerializer(many=True, read_only=True)
 
     class Meta:
         model = Doctor
         fields = [
-            'id', 'user', 'name', 'clinic', 'clinic_name',
+            'id', 'user', 'name', 'clinic', 'clinic_name', 'branch', 'branch_name',
             'specialty', 'qualification', 'consultation_fee',
             'bio', 'is_active', 'schedules',
         ]
