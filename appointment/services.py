@@ -9,14 +9,21 @@ from api.exceptions import BusinessRuleError, ConflictError
 from appointment.models import Appointment
 from clinic.models import DoctorSchedule
 from clinic.services import SlotService, lock_doctor
+from users.models import User
 
 BOOKING_HORIZON_DAYS = 30
+MAX_MISSED_CALLS = 3
 
 
 class AppointmentService:
     @staticmethod
     def _explain_integrity_error(error):
         text = str(error)
+        if 'one_consultation_at_a_time' in text:
+            return ConflictError(
+                'Another patient is already in consultation with this doctor.',
+                code='consultation_open',
+            )
         if 'one_active_visit_per_doctor_day' in text or (
             'patient_id' in text and 'doctor_id' in text and 'date' in text
         ):
@@ -35,6 +42,51 @@ class AppointmentService:
             'This slot was just booked by someone else. Please choose another time.',
             code='slot_unavailable',
         )
+
+    @staticmethod
+    def _lock_for_update(appointment_id):
+        try:
+            doctor_id = (
+                Appointment.objects.filter(pk=appointment_id)
+                .values_list('doctor_id', flat=True)
+                .first()
+            )
+        except (ValueError, DjangoValidationError):
+            raise Http404('Appointment not found.')
+
+        if doctor_id is None:
+            raise Http404('Appointment not found.')
+
+        lock_doctor(doctor_id)
+        try:
+            return (
+                Appointment.objects.select_for_update(of=('self',))
+                .select_related('patient__user', 'doctor__user', 'clinic', 'schedule')
+                .get(pk=appointment_id)
+            )
+        except Appointment.DoesNotExist:
+            raise Http404('Appointment not found.')
+
+    @staticmethod
+    def _move(appointment, new_status, **fields):
+        allowed = Appointment.TRANSITIONS.get(appointment.status, set())
+        if new_status not in allowed:
+            raise ConflictError(
+                f'This appointment is already {appointment.get_status_display().lower()}.',
+                code='invalid_status',
+                current_status=appointment.status,
+            )
+        appointment.status = new_status
+        update_fields = ['status', 'updated_at']
+        for field, value in fields.items():
+            setattr(appointment, field, value)
+            update_fields.append(field)
+        try:
+            with transaction.atomic():
+                appointment.save(update_fields=update_fields)
+        except IntegrityError as err:
+            raise AppointmentService._explain_integrity_error(err)
+        return appointment
 
     @staticmethod
     def _claim_slot(schedule_id, target_date, start_time):
@@ -83,6 +135,12 @@ class AppointmentService:
                 f"{s['start_time']:%H:%M}"
                 for s in sorted(free[:4], key=lambda s: s['serial'])
             ]
+            if slot['status'] == 'doctor_away':
+                raise ConflictError(
+                    'Doctor is unavailable at this time.',
+                    code='doctor_unavailable',
+                    alternatives=alternatives,
+                )
             raise ConflictError(
                 'This slot is already taken. Please choose another available time.',
                 code='slot_unavailable',
@@ -120,47 +178,212 @@ class AppointmentService:
     @staticmethod
     @transaction.atomic
     def cancel(actor, appointment_id, reason=''):
-        try:
-            doctor_id = (
-                Appointment.objects.filter(pk=appointment_id)
-                .values_list('doctor_id', flat=True)
-                .first()
-            )
-        except (ValueError, DjangoValidationError):
-            raise Http404('Appointment not found.')
-
-        if doctor_id is None:
-            raise Http404('Appointment not found.')
-
-        lock_doctor(doctor_id)
-        try:
-            appointment = (
-                Appointment.objects.select_for_update(of=('self',))
-                .select_related('patient__user', 'doctor__user', 'clinic', 'schedule')
-                .get(pk=appointment_id)
-            )
-        except Appointment.DoesNotExist:
-            raise Http404('Appointment not found.')
-
-        is_staff_or_admin = actor.is_superuser or actor.role in ('STAFF', 'ADMIN')
+        appointment = AppointmentService._lock_for_update(appointment_id)
+        is_staff_or_admin = actor.is_superuser or actor.role in (User.STAFF, User.ADMIN)
         if not is_staff_or_admin and appointment.patient.user_id != actor.id and appointment.doctor.user_id != actor.id:
             raise Http404('Appointment not found.')
 
-        if appointment.status != Appointment.BOOKED:
-            raise ConflictError(
-                f'This appointment is already {appointment.get_status_display().lower()}.',
-                code='invalid_status',
-            )
-
         if not is_staff_or_admin:
+            if appointment.status not in (Appointment.BOOKED, Appointment.NEEDS_RESCHEDULE):
+                raise ConflictError(
+                    f'This appointment is already {appointment.get_status_display().lower()}.',
+                    code='invalid_status',
+                )
             starts_at = timezone.make_aware(datetime.combine(appointment.date, appointment.start_time))
-            if starts_at <= timezone.now():
+            if appointment.status == Appointment.BOOKED and starts_at <= timezone.now():
                 raise BusinessRuleError(
                     'Cannot cancel an appointment whose time has already passed.',
                     code='appointment_past',
                 )
 
-        appointment.status = Appointment.CANCELLED
-        appointment.cancel_reason = reason[:300]
-        appointment.save(update_fields=['status', 'cancel_reason', 'updated_at'])
+        return AppointmentService._move(appointment, Appointment.CANCELLED, cancel_reason=reason[:300])
+
+    @staticmethod
+    @transaction.atomic
+    def check_in(actor, appointment_id):
+        appointment = AppointmentService._lock_for_update(appointment_id)
+        if appointment.date != timezone.localdate():
+            raise BusinessRuleError(
+                f'This appointment is for {appointment.date:%d %b %Y}, not today.',
+                code='not_today',
+            )
+        is_late = appointment.status == Appointment.NO_SHOW
+        now = timezone.now()
+        return AppointmentService._move(
+            appointment,
+            Appointment.CHECKED_IN,
+            checked_in_at=now,
+            requeued_at=now if is_late else None,
+            missed_calls=0,
+        )
+
+
+class QueueService:
+    @staticmethod
+    def _sort_key(appointment):
+        return (appointment.requeued_at is not None, appointment.requeued_at or 0, appointment.serial)
+
+    @staticmethod
+    def pace(appointments, schedule):
+        durations = [
+            (a.completed_at - a.called_at).total_seconds() / 60
+            for a in appointments
+            if a.status == Appointment.COMPLETED and a.called_at and a.completed_at
+        ]
+        if len(durations) < 3:
+            return schedule.slot_minutes
+        recent = durations[-8:]
+        return min(max(round(sum(recent) / len(recent)), 3), 60)
+
+    @staticmethod
+    def compute_state(schedule, target_date, appointments):
+        now = timezone.localtime()
+        pace_minutes = QueueService.pace(appointments, schedule)
+        current = next((a for a in appointments if a.status == Appointment.IN_CONSULTATION), None)
+        waiting = sorted(
+            (a for a in appointments if a.status == Appointment.CHECKED_IN),
+            key=QueueService._sort_key,
+        )
+        booked = [a for a in appointments if a.status == Appointment.BOOKED]
+        line = sorted(waiting + booked, key=QueueService._sort_key)
+
+        session_start = timezone.make_aware(datetime.combine(target_date, schedule.start_time))
+        base = max(now, session_start)
+        positions = {}
+        for index, appt in enumerate(line):
+            ahead = index + (1 if current else 0)
+            estimate = base + timedelta(minutes=ahead * pace_minutes)
+            if appt.status == Appointment.BOOKED:
+                slot_dt = timezone.make_aware(datetime.combine(target_date, appt.start_time))
+                estimate = max(estimate, slot_dt)
+            positions[appt.pk] = {'ahead': ahead, 'estimated_time': estimate}
+
+        return {
+            'appointments': sorted(appointments, key=lambda a: a.serial),
+            'waiting': waiting,
+            'current': current,
+            'pace_minutes': pace_minutes,
+            'positions': positions,
+            'completed': sum(a.status == Appointment.COMPLETED for a in appointments),
+        }
+
+    @staticmethod
+    def state(schedule, target_date, light=False):
+        qs = Appointment.objects.filter(
+            schedule=schedule,
+            date=target_date,
+            status__in=Appointment.HOLDS_SLOT,
+        ).order_by('serial')
+        if light:
+            qs = qs.only(
+                'id', 'serial', 'status', 'start_time',
+                'called_at', 'completed_at', 'requeued_at',
+            )
+        else:
+            qs = qs.select_related('patient__user', 'doctor__user', 'clinic', 'schedule')
+        return QueueService.compute_state(schedule, target_date, list(qs))
+
+    @staticmethod
+    def today_overview(schedules):
+        today = timezone.localdate()
+        grouped = {}
+        if schedules:
+            rows = (
+                Appointment.objects.filter(
+                    schedule_id__in=[s.id for s in schedules],
+                    date=today,
+                    status__in=Appointment.HOLDS_SLOT,
+                )
+                .only(
+                    'id', 'schedule_id', 'serial', 'status', 'start_time',
+                    'called_at', 'completed_at', 'requeued_at',
+                )
+                .order_by('schedule_id', 'serial')
+            )
+            for appt in rows:
+                grouped.setdefault(appt.schedule_id, []).append(appt)
+
+        overview = []
+        for schedule in schedules:
+            state = QueueService.compute_state(schedule, today, grouped.get(schedule.id, []))
+            overview.append({
+                'id': schedule.id,
+                'doctor_id': schedule.doctor_id,
+                'doctor_name': schedule.doctor.name,
+                'specialty': schedule.doctor.specialty,
+                'clinic_id': schedule.doctor.clinic_id,
+                'clinic_name': schedule.doctor.clinic.name,
+                'room': schedule.room,
+                'start_time': schedule.start_time,
+                'end_time': schedule.end_time,
+                'now_serving': state['current'].serial if state['current'] else None,
+                'waiting_count': len(state['waiting']),
+                'completed_count': state['completed'],
+                'total_count': len(state['appointments']),
+                'pace_minutes': state['pace_minutes'],
+            })
+        return overview
+
+    @staticmethod
+    @transaction.atomic
+    def call_next(actor, schedule_id):
+        try:
+            schedule = DoctorSchedule.objects.select_related('doctor__user', 'doctor__clinic').get(pk=schedule_id)
+        except DoctorSchedule.DoesNotExist:
+            raise Http404('Schedule not found.')
+
+        if not actor.is_superuser and actor.role == User.DOCTOR and schedule.doctor.user_id != actor.id:
+            raise Http404('Schedule not found.')
+
+        lock_doctor(schedule.doctor_id)
+        state = QueueService.state(schedule, timezone.localdate(), light=False)
+        if state['current']:
+            raise ConflictError(
+                f"Finish with serial {state['current'].serial} first.",
+                code='consultation_open',
+            )
+        if not state['waiting']:
+            raise BusinessRuleError('No checked-in patient is waiting in the queue.', code='queue_empty')
+
+        appointment = AppointmentService._move(
+            state['waiting'][0],
+            Appointment.IN_CONSULTATION,
+            called_at=timezone.now(),
+        )
         return appointment
+
+    @staticmethod
+    @transaction.atomic
+    def complete(actor, appointment_id):
+        appointment = AppointmentService._lock_for_update(appointment_id)
+        if not actor.is_superuser and actor.role == User.DOCTOR and appointment.doctor.user_id != actor.id:
+            raise Http404('Appointment not found.')
+        return AppointmentService._move(
+            appointment,
+            Appointment.COMPLETED,
+            completed_at=timezone.now(),
+        )
+
+    @staticmethod
+    @transaction.atomic
+    def skip(actor, appointment_id):
+        appointment = AppointmentService._lock_for_update(appointment_id)
+        if not actor.is_superuser and actor.role == User.DOCTOR and appointment.doctor.user_id != actor.id:
+            raise Http404('Appointment not found.')
+        if appointment.status != Appointment.IN_CONSULTATION:
+            raise ConflictError('This patient is not currently being called.', code='invalid_status')
+
+        missed = appointment.missed_calls + 1
+        if missed >= MAX_MISSED_CALLS:
+            return AppointmentService._move(
+                appointment,
+                Appointment.NO_SHOW,
+                missed_calls=missed,
+            )
+        return AppointmentService._move(
+            appointment,
+            Appointment.CHECKED_IN,
+            missed_calls=missed,
+            requeued_at=timezone.now(),
+            called_at=None,
+        )

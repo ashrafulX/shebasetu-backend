@@ -12,14 +12,32 @@ from patient.models import Patient
 
 class Appointment(models.Model):
     BOOKED = 'BOOKED'
+    CHECKED_IN = 'CHECKED_IN'
+    IN_CONSULTATION = 'IN_CONSULTATION'
     COMPLETED = 'COMPLETED'
     CANCELLED = 'CANCELLED'
+    NO_SHOW = 'NO_SHOW'
+    NEEDS_RESCHEDULE = 'NEEDS_RESCHEDULE'
     STATUS_CHOICES = [
         (BOOKED, 'Booked'),
+        (CHECKED_IN, 'Waiting'),
+        (IN_CONSULTATION, 'With doctor'),
         (COMPLETED, 'Completed'),
         (CANCELLED, 'Cancelled'),
+        (NO_SHOW, 'Missed'),
+        (NEEDS_RESCHEDULE, 'Needs reschedule'),
     ]
-    HOLDS_SLOT = (BOOKED, COMPLETED)
+    TRANSITIONS = {
+        BOOKED: {CHECKED_IN, CANCELLED, NO_SHOW, NEEDS_RESCHEDULE},
+        CHECKED_IN: {IN_CONSULTATION, CANCELLED, NO_SHOW, NEEDS_RESCHEDULE},
+        IN_CONSULTATION: {COMPLETED, CHECKED_IN, NO_SHOW},
+        NO_SHOW: {CHECKED_IN},
+        NEEDS_RESCHEDULE: {BOOKED, CANCELLED},
+        COMPLETED: set(),
+        CANCELLED: set(),
+    }
+    HOLDS_SLOT = (BOOKED, CHECKED_IN, IN_CONSULTATION, COMPLETED, NO_SHOW)
+    OPEN = (BOOKED, CHECKED_IN, IN_CONSULTATION)
 
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
     patient = models.ForeignKey(
@@ -55,6 +73,11 @@ class Appointment(models.Model):
         blank=True,
         related_name='booked_appointments',
     )
+    checked_in_at = models.DateTimeField(null=True, blank=True)
+    called_at = models.DateTimeField(null=True, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+    requeued_at = models.DateTimeField(null=True, blank=True)
+    missed_calls = models.PositiveSmallIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -68,18 +91,23 @@ class Appointment(models.Model):
         constraints = [
             models.UniqueConstraint(
                 fields=['doctor', 'date', 'start_time'],
-                condition=Q(status__in=('BOOKED', 'COMPLETED')),
+                condition=Q(status__in=('BOOKED', 'CHECKED_IN', 'IN_CONSULTATION', 'COMPLETED', 'NO_SHOW')),
                 name='one_patient_per_slot',
             ),
             models.UniqueConstraint(
                 fields=['patient', 'doctor', 'date'],
-                condition=Q(status='BOOKED'),
+                condition=Q(status__in=('BOOKED', 'CHECKED_IN', 'IN_CONSULTATION')),
                 name='one_active_visit_per_doctor_day',
             ),
             models.UniqueConstraint(
                 fields=['patient', 'date', 'start_time'],
-                condition=Q(status='BOOKED'),
+                condition=Q(status__in=('BOOKED', 'CHECKED_IN', 'IN_CONSULTATION')),
                 name='patient_not_in_two_places',
+            ),
+            models.UniqueConstraint(
+                fields=['schedule', 'date'],
+                condition=Q(status='IN_CONSULTATION'),
+                name='one_consultation_at_a_time',
             ),
         ]
 
