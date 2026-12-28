@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 
 from django.db import IntegrityError, transaction
 from django.http import Http404
@@ -178,7 +178,16 @@ class ScheduleService:
 
     @staticmethod
     @transaction.atomic
-    def add_leave(actor, doctor_id, start_date, end_date, reason, start_time=None, end_time=None):
+    def add_leave(
+        actor,
+        doctor_id,
+        start_date,
+        end_date,
+        reason,
+        start_time=None,
+        end_time=None,
+        is_emergency=False,
+    ):
         from appointment.models import Appointment
         from notification.models import Notification
         from notification.services import NotificationService
@@ -199,44 +208,97 @@ class ScheduleService:
                     start_time=start_time,
                     end_time=end_time,
                     reason=reason,
+                    is_emergency=is_emergency,
                     created_by=actor,
                 )
         except IntegrityError:
             raise ConflictError('Could not save unavailability record.', code='leave_conflict')
 
+        displace_statuses = (
+            Appointment.OPEN
+            if is_emergency
+            else (Appointment.BOOKED, Appointment.CHECKED_IN)
+        )
         affected_qs = Appointment.objects.filter(
             doctor=doctor,
             date__range=(max(start_date, today), end_date),
-            status__in=(Appointment.BOOKED, Appointment.CHECKED_IN),
+            status__in=displace_statuses,
         )
-        if start_time and end_time:
+        if not is_emergency and start_time and end_time:
             affected_qs = affected_qs.filter(start_time__gte=start_time, start_time__lt=end_time)
 
         affected = list(
-            affected_qs.select_for_update(of=('self',)).only('id', 'patient_id', 'date', 'start_time')
+            affected_qs.select_for_update(of=('self',)).only('id', 'patient_id', 'date', 'start_time', 'serial')
         )
         if affected:
-            Appointment.objects.filter(pk__in=[a.pk for a in affected]).update(
-                status=Appointment.NEEDS_RESCHEDULE,
-                cancel_reason=reason[:300],
-                updated_at=timezone.now(),
-            )
-            NotificationService.notify_many([
-                {
-                    'patient_id': appt.patient_id,
-                    'title': 'Doctor Unavailable',
-                    'body': (
-                        f'We are sorry — {doctor.name} is unavailable on {appt.date:%d %b %Y} '
-                        f'at {appt.start_time:%I:%M %p} ({reason}). '
-                        f'Please reschedule or book another available slot.'
-                    ),
-                    'kind': Notification.URGENT,
-                }
-                for appt in affected
-            ])
+            update_kwargs = {
+                'status': Appointment.NEEDS_RESCHEDULE,
+                'cancel_reason': reason[:300],
+                'updated_at': timezone.now(),
+            }
+            if is_emergency:
+                update_kwargs['called_at'] = None
+            Appointment.objects.filter(pk__in=[a.pk for a in affected]).update(**update_kwargs)
+
+            if is_emergency:
+                notifications = [
+                    {
+                        'patient_id': appt.patient_id,
+                        'title': 'Emergency: Doctor Unavailable',
+                        'body': (
+                            f'We are very sorry — {doctor.name} had to take an emergency leave ({reason}). '
+                            f'Your appointment on {appt.date:%d %b %Y} at {appt.start_time:%I:%M %p} '
+                            f'(Serial #{appt.serial}) cannot proceed. Please reschedule or book another available slot.'
+                        ),
+                        'kind': Notification.URGENT,
+                    }
+                    for appt in affected
+                ]
+            else:
+                notifications = [
+                    {
+                        'patient_id': appt.patient_id,
+                        'title': 'Doctor Unavailable',
+                        'body': (
+                            f'We are sorry — {doctor.name} will not be available on {appt.date:%d %b %Y} '
+                            f'at {appt.start_time:%I:%M %p} ({reason}). '
+                            f'Please reschedule or book another available slot.'
+                        ),
+                        'kind': Notification.URGENT,
+                    }
+                    for appt in affected
+                ]
+            NotificationService.notify_many(notifications)
 
         leave.doctor = doctor
         return leave, len(affected)
+
+    @staticmethod
+    def emergency_leave(actor, doctor_id, reason, end_date=None):
+        now = timezone.localtime()
+        today = now.date()
+        target_end = end_date or today
+        if target_end < today:
+            raise BusinessRuleError('End date cannot be in the past.', code='invalid_dates')
+
+        start_time = None
+        end_time = None
+        if target_end == today:
+            current_time = now.time().replace(microsecond=0)
+            if current_time < time(23, 59, 59):
+                start_time = current_time
+                end_time = time(23, 59, 59)
+
+        return ScheduleService.add_leave(
+            actor=actor,
+            doctor_id=doctor_id,
+            start_date=today,
+            end_date=target_end,
+            reason=reason,
+            start_time=start_time,
+            end_time=end_time,
+            is_emergency=True,
+        )
 
     @staticmethod
     @transaction.atomic

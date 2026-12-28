@@ -11,13 +11,14 @@ from rest_framework.viewsets import GenericViewSet, ModelViewSet
 
 from api.exceptions import BusinessRuleError, ConflictError
 from api.pagination import DefaultPagination
-from api.permissions import IsAdminOrReadOnly, is_schema_view
+from api.permissions import IsAdminOrReadOnly, IsDoctor, is_schema_view
 from clinic.models import Clinic, Doctor, DoctorLeave, DoctorSchedule
 from clinic.permissions import LeavePermission
 from clinic.serializers import (
     ClinicSerializer,
     DaySlotsSerializer,
     DoctorSerializer,
+    EmergencyLeaveSerializer,
     LeaveSerializer,
     ScheduleSerializer,
     SlotQuerySerializer,
@@ -117,23 +118,41 @@ class LeaveViewSet(CreateModelMixin, ListModelMixin, RetrieveModelMixin, Generic
             return queryset.filter(doctor__user=user)
         return queryset
 
-    def create(self, request, *args, **kwargs):
-        serializer = self.get_serializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        data = dict(serializer.validated_data)
-        user = request.user
+    def _resolve_doctor_id(self, user, data):
+        doctor_obj = data.pop('doctor', None)
         if not user.is_superuser and user.role == User.DOCTOR:
             doctor_id = Doctor.objects.filter(user=user).values_list('id', flat=True).first()
             if doctor_id is None:
                 raise BusinessRuleError('Doctor profile not found for this account.', code='doctor_not_found')
-        else:
-            doctor_obj = data.pop('doctor', None)
-            if doctor_obj is None:
-                raise BusinessRuleError('Select a doctor.', code='doctor_required')
-            doctor_id = doctor_obj.pk
+            return doctor_id
+        if doctor_obj is None:
+            raise BusinessRuleError('Select a doctor.', code='doctor_required')
+        return doctor_obj.pk
 
-        data.pop('doctor', None)
-        leave, affected = ScheduleService.add_leave(actor=user, doctor_id=doctor_id, **data)
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        doctor_id = self._resolve_doctor_id(request.user, data)
+        leave, affected = ScheduleService.add_leave(actor=request.user, doctor_id=doctor_id, **data)
+        return Response(
+            {**self.get_serializer(leave).data, 'affected_appointments': affected},
+            status=status.HTTP_201_CREATED,
+        )
+
+    @swagger_auto_schema(request_body=EmergencyLeaveSerializer, responses={201: LeaveSerializer})
+    @action(detail=False, methods=['post'], permission_classes=[IsDoctor])
+    def emergency(self, request):
+        serializer = EmergencyLeaveSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        doctor_id = self._resolve_doctor_id(request.user, data)
+        leave, affected = ScheduleService.emergency_leave(
+            actor=request.user,
+            doctor_id=doctor_id,
+            reason=data['reason'],
+            end_date=data.get('end_date'),
+        )
         return Response(
             {**self.get_serializer(leave).data, 'affected_appointments': affected},
             status=status.HTTP_201_CREATED,
