@@ -6,7 +6,7 @@ from rest_framework.response import Response
 from rest_framework.viewsets import ReadOnlyModelViewSet
 
 from api.pagination import DefaultPagination
-from api.permissions import RolePermission, is_schema_view
+from api.permissions import IsPatient, is_schema_view
 from notification.models import Notification
 from notification.serializers import NotificationSerializer
 from users.models import User
@@ -16,15 +16,8 @@ from users.models import User
 
 class NotificationViewSet(ReadOnlyModelViewSet):
     serializer_class = NotificationSerializer
-    permission_classes = [RolePermission]
+    permission_classes = [IsPatient]
     pagination_class = DefaultPagination
-    action_roles = {
-        'list': (User.PATIENT, User.ADMIN),
-        'retrieve': (User.PATIENT, User.ADMIN),
-        'unread_count': (User.PATIENT, User.ADMIN),
-        'read': (User.PATIENT, User.ADMIN),
-        'read_all': (User.PATIENT, User.ADMIN),
-    }
 
     def get_queryset(self):
         if is_schema_view(self):

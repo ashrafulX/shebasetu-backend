@@ -11,8 +11,9 @@ from rest_framework.viewsets import GenericViewSet, ModelViewSet
 
 from api.exceptions import BusinessRuleError, ConflictError
 from api.pagination import DefaultPagination
-from api.permissions import IsAdminOrReadOnly, RolePermission, is_schema_view
+from api.permissions import IsAdminOrReadOnly, is_schema_view
 from clinic.models import Clinic, Doctor, DoctorLeave, DoctorSchedule
+from clinic.permissions import LeavePermission
 from clinic.serializers import (
     ClinicSerializer,
     DaySlotsSerializer,
@@ -102,16 +103,10 @@ class ScheduleViewSet(ModelViewSet):
 
 class LeaveViewSet(CreateModelMixin, ListModelMixin, RetrieveModelMixin, GenericViewSet):
     serializer_class = LeaveSerializer
-    permission_classes = [RolePermission]
+    permission_classes = [LeavePermission]
     pagination_class = DefaultPagination
     filter_backends = [DjangoFilterBackend]
     filterset_fields = ['doctor', 'is_active']
-    action_roles = {
-        'list': (User.DOCTOR, User.STAFF, User.ADMIN),
-        'retrieve': (User.DOCTOR, User.STAFF, User.ADMIN),
-        'create': (User.DOCTOR, User.ADMIN),
-        'cancel': (User.DOCTOR, User.ADMIN),
-    }
 
     def get_queryset(self):
         if is_schema_view(self):
