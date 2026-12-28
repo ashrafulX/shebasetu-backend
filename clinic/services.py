@@ -34,7 +34,15 @@ class SlotService:
 
     @staticmethod
     def slots(schedule, target_date, taken=None):
-        taken = taken if taken is not None else set()
+        if taken is None:
+            from appointment.models import Appointment
+            taken = set(
+                Appointment.objects.filter(
+                    schedule=schedule,
+                    date=target_date,
+                    status__in=Appointment.HOLDS_SLOT,
+                ).values_list('start_time', flat=True)
+            )
         now = timezone.localtime()
         result = []
         for serial, start in SlotService.grid(schedule):
@@ -49,6 +57,8 @@ class SlotService:
 
     @staticmethod
     def day(doctor, target_date):
+        from appointment.models import Appointment
+
         schedules = list(
             DoctorSchedule.objects.filter(
                 doctor=doctor,
@@ -56,6 +66,16 @@ class SlotService:
                 is_active=True,
             ).order_by('start_time')
         )
+        taken_by_schedule = {}
+        if schedules:
+            rows = Appointment.objects.filter(
+                schedule_id__in=[s.id for s in schedules],
+                date=target_date,
+                status__in=Appointment.HOLDS_SLOT,
+            ).values_list('schedule_id', 'start_time')
+            for sched_id, start in rows:
+                taken_by_schedule.setdefault(sched_id, set()).add(start)
+
         return [
             {
                 'schedule_id': schedule.id,
@@ -63,7 +83,11 @@ class SlotService:
                 'clinic_name': doctor.clinic.name,
                 'room': schedule.room,
                 'slot_minutes': schedule.slot_minutes,
-                'slots': SlotService.slots(schedule, target_date),
+                'slots': SlotService.slots(
+                    schedule,
+                    target_date,
+                    taken=taken_by_schedule.get(schedule.id, set()),
+                ),
             }
             for schedule in schedules
         ]
