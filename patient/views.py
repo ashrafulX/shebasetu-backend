@@ -2,8 +2,9 @@ from rest_framework.filters import SearchFilter
 from rest_framework.viewsets import ModelViewSet
 
 from api.pagination import DefaultPagination
-from api.permissions import RolePermission, is_schema_view
+from api.permissions import is_schema_view
 from patient.models import Patient
+from patient.permissions import PatientPermission
 from patient.serializers import PatientSerializer
 from patient.services import PatientService
 from users.models import User
@@ -13,15 +14,7 @@ from users.models import User
 
 class PatientViewSet(ModelViewSet):
     serializer_class = PatientSerializer
-    permission_classes = [RolePermission]
-    action_roles = {
-        'list': (User.PATIENT, User.DOCTOR, User.STAFF, User.ADMIN),
-        'retrieve': (User.PATIENT, User.DOCTOR, User.STAFF, User.ADMIN),
-        'create': (User.PATIENT, User.STAFF, User.ADMIN),
-        'update': (User.PATIENT, User.STAFF, User.ADMIN),
-        'partial_update': (User.PATIENT, User.STAFF, User.ADMIN),
-        'destroy': (User.ADMIN,),
-    }
+    permission_classes = [PatientPermission]
     pagination_class = DefaultPagination
     filter_backends = [SearchFilter]
     search_fields = ['full_name', 'phone']

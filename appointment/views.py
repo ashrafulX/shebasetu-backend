@@ -5,13 +5,19 @@ from drf_yasg.utils import swagger_auto_schema
 from rest_framework import status
 from rest_framework.decorators import action
 from rest_framework.filters import SearchFilter
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.viewsets import GenericViewSet, ReadOnlyModelViewSet
 
 from api.exceptions import BusinessRuleError
 from api.pagination import DefaultPagination
-from api.permissions import RolePermission, is_schema_view
+from api.permissions import (
+    IsDoctor,
+    IsDoctorOrStaff,
+    IsPatientOrStaff,
+    IsStaff,
+    is_schema_view,
+)
 from appointment.models import Appointment
 from appointment.serializers import (
     AppointmentSerializer,
@@ -31,21 +37,16 @@ from users.models import User
 
 class AppointmentViewSet(ReadOnlyModelViewSet):
     serializer_class = AppointmentSerializer
-    permission_classes = [RolePermission]
-    action_roles = {
-        'list': (User.PATIENT, User.DOCTOR, User.STAFF, User.ADMIN),
-        'retrieve': (User.PATIENT, User.DOCTOR, User.STAFF, User.ADMIN),
-        'create': (User.PATIENT, User.STAFF, User.ADMIN),
-        'cancel': (User.PATIENT, User.DOCTOR, User.STAFF, User.ADMIN),
-        'live': (User.PATIENT, User.DOCTOR, User.STAFF, User.ADMIN),
-        'check_in': (User.STAFF, User.ADMIN),
-        'complete': (User.DOCTOR, User.ADMIN),
-        'skip': (User.DOCTOR, User.ADMIN),
-    }
+    permission_classes = [IsAuthenticated]
     pagination_class = DefaultPagination
     filter_backends = [DjangoFilterBackend, SearchFilter]
     filterset_fields = ['date', 'status', 'doctor', 'clinic', 'schedule']
     search_fields = ['patient__full_name', 'patient__phone', 'doctor__user__first_name']
+
+    def get_permissions(self):
+        if self.action == 'create':
+            return [IsPatientOrStaff()]
+        return super().get_permissions()
 
     def get_queryset(self):
         if is_schema_view(self):
@@ -107,19 +108,19 @@ class AppointmentViewSet(ReadOnlyModelViewSet):
         return Response(AppointmentSerializer(appointment).data, status=status.HTTP_200_OK)
 
     @swagger_auto_schema(request_body=None, responses={200: AppointmentSerializer})
-    @action(detail=True, methods=['post'])
+    @action(detail=True, methods=['post'], permission_classes=[IsStaff])
     def check_in(self, request, pk=None):
         appointment = AppointmentService.check_in(request.user, pk)
         return Response(AppointmentSerializer(appointment).data, status=status.HTTP_200_OK)
 
     @swagger_auto_schema(request_body=None, responses={200: AppointmentSerializer})
-    @action(detail=True, methods=['post'])
+    @action(detail=True, methods=['post'], permission_classes=[IsDoctor])
     def complete(self, request, pk=None):
         appointment = QueueService.complete(request.user, pk)
         return Response(AppointmentSerializer(appointment).data, status=status.HTTP_200_OK)
 
     @swagger_auto_schema(request_body=None, responses={200: AppointmentSerializer})
-    @action(detail=True, methods=['post'])
+    @action(detail=True, methods=['post'], permission_classes=[IsDoctor])
     def skip(self, request, pk=None):
         appointment = QueueService.skip(request.user, pk)
         return Response(AppointmentSerializer(appointment).data, status=status.HTTP_200_OK)
@@ -163,15 +164,11 @@ class AppointmentViewSet(ReadOnlyModelViewSet):
 class QueueViewSet(GenericViewSet):
     queryset = DoctorSchedule.objects.select_related('doctor__user', 'doctor__clinic')
     serializer_class = QueueSummarySerializer
-    permission_classes = [RolePermission]
+    permission_classes = [IsDoctorOrStaff]
     pagination_class = None
-    action_roles = {
-        'retrieve': (User.DOCTOR, User.STAFF, User.ADMIN),
-        'call_next': (User.DOCTOR, User.ADMIN),
-    }
 
     def get_permissions(self):
-        if self.action in ('list', 'display'):
+        if self.action == 'list':
             return [AllowAny()]
         return super().get_permissions()
 
@@ -223,7 +220,7 @@ class QueueViewSet(GenericViewSet):
         })
 
     @swagger_auto_schema(request_body=None, responses={200: AppointmentSerializer})
-    @action(detail=True, methods=['post'])
+    @action(detail=True, methods=['post'], permission_classes=[IsDoctor])
     def call_next(self, request, pk=None):
         appointment = QueueService.call_next(request.user, pk)
         return Response(AppointmentSerializer(appointment).data, status=status.HTTP_200_OK)
