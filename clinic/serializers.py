@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from clinic.models import Clinic, Doctor, DoctorSchedule
+from clinic.models import Clinic, Doctor, DoctorLeave, DoctorSchedule
 
 
 class ClinicSerializer(serializers.ModelSerializer):
@@ -74,3 +74,27 @@ class DaySlotsSerializer(serializers.Serializer):
     room = serializers.CharField()
     slot_minutes = serializers.IntegerField()
     slots = SlotSerializer(many=True)
+
+
+class LeaveSerializer(serializers.ModelSerializer):
+    doctor = serializers.PrimaryKeyRelatedField(queryset=Doctor.objects.all(), required=False)
+    doctor_name = serializers.CharField(source='doctor.name', read_only=True)
+
+    class Meta:
+        model = DoctorLeave
+        fields = [
+            'id', 'doctor', 'doctor_name', 'start_date', 'end_date',
+            'start_time', 'end_time', 'reason', 'is_active', 'created_at',
+        ]
+        read_only_fields = ['is_active', 'created_at']
+
+    def validate(self, attrs):
+        if attrs['end_date'] < attrs['start_date']:
+            raise serializers.ValidationError({'end_date': 'End date must be on or after start date.'})
+        start_time = attrs.get('start_time')
+        end_time = attrs.get('end_time')
+        if bool(start_time) != bool(end_time):
+            raise serializers.ValidationError('Provide both start_time and end_time, or neither for the whole day.')
+        if start_time and end_time <= start_time:
+            raise serializers.ValidationError({'end_time': 'End time must be after start time.'})
+        return attrs

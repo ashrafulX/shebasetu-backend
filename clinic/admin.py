@@ -1,5 +1,5 @@
 from django.contrib import admin
-from clinic.models import Clinic, Doctor, DoctorSchedule
+from clinic.models import Clinic, Doctor, DoctorLeave, DoctorSchedule
 
 # Register your models here.
 
@@ -30,3 +30,10 @@ class DoctorScheduleAdmin(admin.ModelAdmin):
     list_display = ('doctor', 'weekday', 'start_time', 'end_time', 'slot_minutes', 'room', 'is_active')
     list_filter = ('weekday', 'is_active')
     list_select_related = ('doctor__user', 'doctor__clinic')
+
+
+@admin.register(DoctorLeave)
+class DoctorLeaveAdmin(admin.ModelAdmin):
+    list_display = ('doctor', 'start_date', 'end_date', 'reason', 'is_active')
+    list_filter = ('is_active', 'start_date')
+    list_select_related = ('doctor__user',)

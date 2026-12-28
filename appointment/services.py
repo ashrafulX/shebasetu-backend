@@ -350,6 +350,29 @@ class QueueService:
             Appointment.IN_CONSULTATION,
             called_at=timezone.now(),
         )
+        from notification.models import Notification
+        from notification.services import NotificationService
+
+        room_label = schedule.room or 'your doctor room'
+        notifications = [
+            {
+                'patient_id': appointment.patient_id,
+                'title': 'It is your turn',
+                'body': f'Serial #{appointment.serial}: please go to room {room_label} for {schedule.doctor.name}.',
+                'kind': Notification.URGENT,
+            }
+        ]
+        for upcoming in state['waiting'][1:3]:
+            notifications.append({
+                'patient_id': upcoming.patient_id,
+                'title': 'Your turn is coming up',
+                'body': (
+                    f'Serial #{appointment.serial} is now with {schedule.doctor.name}. '
+                    f'Your serial is #{upcoming.serial}; please be ready.'
+                ),
+                'kind': Notification.INFO,
+            })
+        NotificationService.notify_many(notifications)
         return appointment
 
     @staticmethod

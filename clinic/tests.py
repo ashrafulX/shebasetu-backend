@@ -239,7 +239,7 @@ class ClinicAPITests(APITestCase):
         with CaptureQueriesContext(connection) as ctx:
             res = self.client.get(f'/api/v1/doctors/{self.doctor.id}/slots/?date={target_monday.isoformat()}')
             self.assertEqual(res.status_code, status.HTTP_200_OK)
-        self.assertLessEqual(len(ctx), 3)
+        self.assertLessEqual(len(ctx), 4)
         self.assertNoDuplicateQueries(ctx)
 
     def test_update_schedule_rejects_overlap_with_409(self):

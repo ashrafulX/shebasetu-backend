@@ -1,0 +1,55 @@
+from django.utils import timezone
+from drf_yasg.utils import swagger_auto_schema
+from rest_framework import status
+from rest_framework.decorators import action
+from rest_framework.response import Response
+from rest_framework.viewsets import ReadOnlyModelViewSet
+
+from api.pagination import DefaultPagination
+from api.permissions import RolePermission, is_schema_view
+from notification.models import Notification
+from notification.serializers import NotificationSerializer
+from users.models import User
+
+# Create your views here.
+
+
+class NotificationViewSet(ReadOnlyModelViewSet):
+    serializer_class = NotificationSerializer
+    permission_classes = [RolePermission]
+    pagination_class = DefaultPagination
+    action_roles = {
+        'list': (User.PATIENT, User.ADMIN),
+        'retrieve': (User.PATIENT, User.ADMIN),
+        'unread_count': (User.PATIENT, User.ADMIN),
+        'read': (User.PATIENT, User.ADMIN),
+        'read_all': (User.PATIENT, User.ADMIN),
+    }
+
+    def get_queryset(self):
+        if is_schema_view(self):
+            return Notification.objects.none()
+        user = self.request.user
+        if user.is_superuser or user.role == User.ADMIN:
+            return Notification.objects.all()
+        return Notification.objects.filter(patient__user=user)
+
+    @action(detail=False, methods=['get'])
+    def unread_count(self, request):
+        count = self.get_queryset().filter(read_at__isnull=True).count()
+        return Response({'unread': count}, status=status.HTTP_200_OK)
+
+    @swagger_auto_schema(request_body=None, responses={200: NotificationSerializer})
+    @action(detail=True, methods=['post'])
+    def read(self, request, pk=None):
+        notification = self.get_object()
+        if notification.read_at is None:
+            notification.read_at = timezone.now()
+            notification.save(update_fields=['read_at'])
+        return Response(NotificationSerializer(notification).data, status=status.HTTP_200_OK)
+
+    @swagger_auto_schema(request_body=None)
+    @action(detail=False, methods=['post'])
+    def read_all(self, request):
+        self.get_queryset().filter(read_at__isnull=True).update(read_at=timezone.now())
+        return Response({'unread': 0}, status=status.HTTP_200_OK)

@@ -94,3 +94,49 @@ class DoctorSchedule(models.Model):
 
     def __str__(self):
         return f'{self.doctor} {self.get_weekday_display()} {self.start_time:%H:%M}-{self.end_time:%H:%M}'
+
+
+class DoctorLeave(models.Model):
+    doctor = models.ForeignKey(
+        Doctor,
+        on_delete=models.PROTECT,
+        related_name='leaves',
+    )
+    start_date = models.DateField()
+    end_date = models.DateField()
+    start_time = models.TimeField(null=True, blank=True)
+    end_time = models.TimeField(null=True, blank=True)
+    reason = models.CharField(max_length=250)
+    is_active = models.BooleanField(default=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name='+',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-start_date', '-id']
+        indexes = [
+            models.Index(fields=['doctor', 'is_active', 'start_date', 'end_date']),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(end_date__gte=F('start_date')),
+                name='leave_dates_in_order',
+            ),
+            models.CheckConstraint(
+                condition=Q(start_time__isnull=True, end_time__isnull=True) | Q(end_time__gt=F('start_time')),
+                name='leave_times_in_order',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.doctor} unavailable {self.start_date} to {self.end_date}'
+
+    def covers(self, target_date, target_time):
+        if not (self.start_date <= target_date <= self.end_date):
+            return False
+        if self.start_time is None:
+            return True
+        return self.start_time <= target_time < self.end_time

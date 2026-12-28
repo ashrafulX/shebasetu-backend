@@ -334,13 +334,13 @@ class AppointmentAPITests(APITestCase):
         self.assertLessEqual(len(ctx), 2)
         self.assertNoDuplicateQueries(ctx)
 
-        # Live doctor slots with booked appointments: <= 3 queries, zero duplicates
+        # Live doctor slots with booked appointments & leaves: <= 4 queries, zero duplicates
         with CaptureQueriesContext(connection) as ctx:
             res_slots = self.client.get(
                 f'/api/v1/doctors/{self.doctor.id}/slots/?date={self.target_monday.isoformat()}'
             )
             self.assertEqual(res_slots.status_code, status.HTTP_200_OK)
-        self.assertLessEqual(len(ctx), 3)
+        self.assertLessEqual(len(ctx), 4)
         self.assertNoDuplicateQueries(ctx)
 
         # Book appointment: zero duplicate queries
