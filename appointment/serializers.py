@@ -1,7 +1,7 @@
 from django.utils import timezone
 from rest_framework import serializers
 
-from appointment.models import Appointment
+from appointment.models import Appointment, Consultation
 from patient.models import Patient
 
 
@@ -46,6 +46,34 @@ class BookAppointmentSerializer(serializers.Serializer):
 
 class CancelAppointmentSerializer(serializers.Serializer):
     reason = serializers.CharField(max_length=300, required=False, allow_blank=True, default='')
+
+
+class RescheduleAppointmentSerializer(serializers.Serializer):
+    schedule = serializers.IntegerField()
+    date = serializers.DateField()
+    start_time = serializers.TimeField()
+
+    def validate_date(self, value):
+        if value < timezone.localdate():
+            raise serializers.ValidationError('Date cannot be in the past.')
+        return value
+
+
+class ConsultationSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Consultation
+        fields = [
+            'id', 'appointment', 'diagnosis', 'prescription',
+            'advice', 'follow_up_date', 'created_at', 'updated_at',
+        ]
+        read_only_fields = ['id', 'appointment', 'created_at', 'updated_at']
+
+
+class RecordConsultationSerializer(serializers.Serializer):
+    diagnosis = serializers.CharField(max_length=2000)
+    prescription = serializers.CharField(max_length=4000, required=False, allow_blank=True, default='')
+    advice = serializers.CharField(max_length=2000, required=False, allow_blank=True, default='')
+    follow_up_date = serializers.DateField(required=False, allow_null=True, default=None)
 
 
 class LiveAppointmentSerializer(serializers.Serializer):

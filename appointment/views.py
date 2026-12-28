@@ -1,6 +1,11 @@
-from django.http import Http404
+import hashlib
+import json
+import time as time_mod
+
+from django.http import Http404, HttpResponse, StreamingHttpResponse
 from django.utils import timezone
 from django_filters.rest_framework import DjangoFilterBackend
+from drf_yasg import openapi
 from drf_yasg.utils import swagger_auto_schema
 from rest_framework import status
 from rest_framework.decorators import action
@@ -23,11 +28,14 @@ from appointment.serializers import (
     AppointmentSerializer,
     BookAppointmentSerializer,
     CancelAppointmentSerializer,
+    ConsultationSerializer,
     LiveAppointmentSerializer,
     PublicQueueDisplaySerializer,
     QueueSummarySerializer,
+    RecordConsultationSerializer,
+    RescheduleAppointmentSerializer,
 )
-from appointment.services import AppointmentService, QueueService
+from appointment.services import AppointmentService, ConsultationService, QueueService
 from clinic.models import DoctorSchedule
 from patient.models import Patient
 from users.models import User
@@ -35,12 +43,45 @@ from users.models import User
 # Create your views here.
 
 
+def _etag_response(request, payload):
+    digest = hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()[:16]
+    etag = f'"{digest}"'
+    if request.headers.get('If-None-Match') == etag:
+        response = HttpResponse(status=status.HTTP_304_NOT_MODIFIED)
+    else:
+        response = Response(payload, status=status.HTTP_200_OK)
+    response['ETag'] = etag
+    response['Cache-Control'] = 'no-cache'
+    return response
+
+
+def _sse_response(event_name, fetch_payload, once=False, max_seconds=25, interval=2):
+    def stream():
+        last_encoded = None
+        deadline = time_mod.monotonic() + max_seconds
+        while True:
+            encoded = json.dumps(fetch_payload(), sort_keys=True, default=str)
+            if encoded != last_encoded:
+                yield f'event: {event_name}\ndata: {encoded}\n\n'
+                last_encoded = encoded
+            else:
+                yield ': keepalive\n\n'
+            if once or time_mod.monotonic() >= deadline:
+                break
+            time_mod.sleep(interval)
+
+    response = StreamingHttpResponse(stream(), content_type='text/event-stream')
+    response['Cache-Control'] = 'no-cache'
+    response['X-Accel-Buffering'] = 'no'
+    return response
+
+
 class AppointmentViewSet(ReadOnlyModelViewSet):
     serializer_class = AppointmentSerializer
     permission_classes = [IsAuthenticated]
     pagination_class = DefaultPagination
     filter_backends = [DjangoFilterBackend, SearchFilter]
-    filterset_fields = ['date', 'status', 'doctor', 'clinic', 'schedule']
+    filterset_fields = ['date', 'status', 'doctor', 'clinic', 'branch', 'schedule']
     search_fields = ['patient__full_name', 'patient__phone', 'doctor__user__first_name']
 
     def get_permissions(self):
@@ -55,8 +96,10 @@ class AppointmentViewSet(ReadOnlyModelViewSet):
             'patient__user', 'doctor__user', 'clinic', 'schedule',
         )
         user = self.request.user
-        if user.is_superuser or user.role in (User.STAFF, User.ADMIN):
+        if user.is_superuser or user.role == User.ADMIN:
             return queryset
+        if user.role == User.STAFF:
+            return queryset.filter(branch_id=user.branch_id) if user.branch_id else queryset
         if user.role == User.DOCTOR:
             return queryset.filter(doctor__user=user)
         return queryset.filter(patient__user=user)
@@ -107,6 +150,38 @@ class AppointmentViewSet(ReadOnlyModelViewSet):
         )
         return Response(AppointmentSerializer(appointment).data, status=status.HTTP_200_OK)
 
+    @swagger_auto_schema(
+        request_body=RescheduleAppointmentSerializer,
+        responses={200: AppointmentSerializer, 409: 'Slot unavailable'},
+    )
+    @action(detail=True, methods=['post'])
+    def reschedule(self, request, pk=None):
+        serializer = RescheduleAppointmentSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        appointment = AppointmentService.reschedule(
+            actor=request.user,
+            appointment_id=pk,
+            schedule_id=data['schedule'],
+            target_date=data['date'],
+            start_time=data['start_time'],
+        )
+        return Response(AppointmentSerializer(appointment).data, status=status.HTTP_200_OK)
+
+    @swagger_auto_schema(
+        request_body=RecordConsultationSerializer,
+        responses={201: ConsultationSerializer, 200: ConsultationSerializer},
+    )
+    @action(detail=True, methods=['post'], permission_classes=[IsDoctor])
+    def consultation(self, request, pk=None):
+        serializer = RecordConsultationSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        record, created = ConsultationService.record(request.user, pk, **serializer.validated_data)
+        return Response(
+            ConsultationSerializer(record).data,
+            status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
+        )
+
     @swagger_auto_schema(request_body=None, responses={200: AppointmentSerializer})
     @action(detail=True, methods=['post'], permission_classes=[IsStaff])
     def check_in(self, request, pk=None):
@@ -125,10 +200,8 @@ class AppointmentViewSet(ReadOnlyModelViewSet):
         appointment = QueueService.skip(request.user, pk)
         return Response(AppointmentSerializer(appointment).data, status=status.HTTP_200_OK)
 
-    @swagger_auto_schema(responses={200: LiveAppointmentSerializer})
-    @action(detail=True, methods=['get'])
-    def live(self, request, pk=None):
-        appointment = self.get_object()
+    @staticmethod
+    def _live_payload(appointment):
         today = timezone.localdate()
         body = {
             'appointment_id': appointment.id,
@@ -158,7 +231,25 @@ class AppointmentViewSet(ReadOnlyModelViewSet):
                 'pace_minutes': state['pace_minutes'],
                 'estimated_time': f'{timezone.localtime(estimate):%H:%M}' if estimate else None,
             })
-        return Response(LiveAppointmentSerializer(body).data, status=status.HTTP_200_OK)
+        return LiveAppointmentSerializer(body).data
+
+    @swagger_auto_schema(responses={200: LiveAppointmentSerializer, 304: 'Not Modified'})
+    @action(detail=True, methods=['get'])
+    def live(self, request, pk=None):
+        appointment = self.get_object()
+        return _etag_response(request, self._live_payload(appointment))
+
+    @swagger_auto_schema(responses={200: openapi.Response('Server-Sent Events appointment stream')})
+    @action(detail=True, methods=['get'])
+    def stream(self, request, pk=None):
+        appointment = self.get_object()
+        once = request.query_params.get('once') in ('1', 'true')
+
+        def fetch():
+            fresh = self.get_queryset().get(pk=appointment.pk)
+            return self._live_payload(fresh)
+
+        return _sse_response('appointment', fetch, once=once)
 
 
 class QueueViewSet(GenericViewSet):
@@ -168,13 +259,13 @@ class QueueViewSet(GenericViewSet):
     pagination_class = None
 
     def get_permissions(self):
-        if self.action == 'list':
+        if self.action in ('list', 'display', 'stream'):
             return [AllowAny()]
         return super().get_permissions()
 
     def get_queryset(self):
         queryset = super().get_queryset()
-        if is_schema_view(self) or self.action in ('list', 'display'):
+        if is_schema_view(self) or self.action in ('list', 'display', 'stream'):
             return queryset
         user = self.request.user
         if user.is_authenticated and not user.is_superuser and user.role == User.DOCTOR:
@@ -225,12 +316,8 @@ class QueueViewSet(GenericViewSet):
         appointment = QueueService.call_next(request.user, pk)
         return Response(AppointmentSerializer(appointment).data, status=status.HTTP_200_OK)
 
-    @swagger_auto_schema(responses={200: PublicQueueDisplaySerializer})
-    @action(detail=True, methods=['get'], permission_classes=[AllowAny])
-    def display(self, request, pk=None):
-        schedule = self.get_object()
-        if not schedule.is_active:
-            raise Http404('Schedule not found.')
+    @staticmethod
+    def _display_payload(schedule):
         state = QueueService.state(schedule, timezone.localdate(), light=True)
         data = {
             'doctor_id': schedule.doctor_id,
@@ -242,4 +329,21 @@ class QueueViewSet(GenericViewSet):
             'waiting_count': len(state['waiting']),
             'pace_minutes': state['pace_minutes'],
         }
-        return Response(PublicQueueDisplaySerializer(data).data, status=status.HTTP_200_OK)
+        return PublicQueueDisplaySerializer(data).data
+
+    @swagger_auto_schema(responses={200: PublicQueueDisplaySerializer, 304: 'Not Modified'})
+    @action(detail=True, methods=['get'], permission_classes=[AllowAny])
+    def display(self, request, pk=None):
+        schedule = self.get_object()
+        if not schedule.is_active:
+            raise Http404('Schedule not found.')
+        return _etag_response(request, self._display_payload(schedule))
+
+    @swagger_auto_schema(responses={200: openapi.Response('Server-Sent Events queue display stream')})
+    @action(detail=True, methods=['get'], permission_classes=[AllowAny])
+    def stream(self, request, pk=None):
+        schedule = self.get_object()
+        if not schedule.is_active:
+            raise Http404('Schedule not found.')
+        once = request.query_params.get('once') in ('1', 'true')
+        return _sse_response('queue', lambda: self._display_payload(schedule), once=once)

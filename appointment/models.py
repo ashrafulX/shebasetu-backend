@@ -120,3 +120,25 @@ class Appointment(models.Model):
 
     def __str__(self):
         return f'{self.doctor} {self.date} #{self.serial}'
+
+
+class Consultation(models.Model):
+    appointment = models.OneToOneField(
+        Appointment,
+        on_delete=models.PROTECT,
+        related_name='consultation',
+    )
+    diagnosis = models.TextField()
+    prescription = models.TextField(blank=True)
+    advice = models.TextField(blank=True)
+    follow_up_date = models.DateField(null=True, blank=True)
+    recorded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name='+',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f'Consultation for {self.appointment}'

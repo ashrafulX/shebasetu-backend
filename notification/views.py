@@ -1,4 +1,6 @@
+from django.db.models import Q
 from django.utils import timezone
+from django_filters.rest_framework import DjangoFilterBackend
 from drf_yasg.utils import swagger_auto_schema
 from rest_framework import status
 from rest_framework.decorators import action
@@ -6,9 +8,10 @@ from rest_framework.response import Response
 from rest_framework.viewsets import ReadOnlyModelViewSet
 
 from api.pagination import DefaultPagination
-from api.permissions import IsPatient, is_schema_view
-from notification.models import Notification
-from notification.serializers import NotificationSerializer
+from api.permissions import IsPatient, IsStaff, is_schema_view
+from notification.models import Notification, OutboxMessage
+from notification.serializers import NotificationSerializer, OutboxMessageSerializer
+from notification.services import NotificationService
 from users.models import User
 
 # Create your views here.
@@ -46,3 +49,34 @@ class NotificationViewSet(ReadOnlyModelViewSet):
     def read_all(self, request):
         self.get_queryset().filter(read_at__isnull=True).update(read_at=timezone.now())
         return Response({'unread': 0}, status=status.HTTP_200_OK)
+
+
+class MessageViewSet(ReadOnlyModelViewSet):
+    serializer_class = OutboxMessageSerializer
+    permission_classes = [IsStaff]
+    pagination_class = DefaultPagination
+    filter_backends = [DjangoFilterBackend]
+    filterset_fields = ['status', 'branch']
+
+    def get_queryset(self):
+        if is_schema_view(self):
+            return OutboxMessage.objects.none()
+        queryset = OutboxMessage.objects.select_related('notification__patient', 'branch')
+        user = self.request.user
+        if not user.is_superuser and user.role != User.ADMIN and user.branch_id:
+            queryset = queryset.filter(Q(branch_id=user.branch_id) | Q(branch__isnull=True))
+        return queryset
+
+    @swagger_auto_schema(request_body=None, responses={200: OutboxMessageSerializer})
+    @action(detail=True, methods=['post'])
+    def retry(self, request, pk=None):
+        message = self.get_object()
+        if message.status != OutboxMessage.SENT:
+            OutboxMessage.objects.filter(pk=message.pk).update(
+                status=OutboxMessage.PENDING,
+                attempts=0,
+                next_attempt_at=timezone.now(),
+            )
+            NotificationService.deliver(message.pk)
+            message.refresh_from_db(fields=['status', 'attempts', 'next_attempt_at', 'last_error', 'sent_at'])
+        return Response(OutboxMessageSerializer(message).data, status=status.HTTP_200_OK)

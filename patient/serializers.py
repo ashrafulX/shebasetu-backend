@@ -36,3 +36,8 @@ class PatientSerializer(serializers.ModelSerializer):
         if value.year < 1900:
             raise serializers.ValidationError('Enter a valid year of birth.')
         return value
+
+
+class ClaimPatientSerializer(serializers.Serializer):
+    claim_code = serializers.CharField(max_length=32)
+    date_of_birth = serializers.DateField()

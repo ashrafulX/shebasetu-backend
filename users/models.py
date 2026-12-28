@@ -28,6 +28,13 @@ class User(AbstractUser):
     address = models.TextField(blank=True, null=True)
     phone_number = models.CharField(max_length=15, blank=True, null=True)
     role = models.CharField(max_length=20, choices=ROLE_CHOICES, default=PATIENT, db_index=True)
+    branch = models.ForeignKey(
+        'clinic.Branch',
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='staff_users',
+    )
 
     USERNAME_FIELD = 'email'
     REQUIRED_FIELDS = []

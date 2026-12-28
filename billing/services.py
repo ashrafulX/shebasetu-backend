@@ -65,13 +65,12 @@ class BillingService:
         return invoice
 
     @staticmethod
-    def _lock_invoice(invoice_id):
+    def _lock_invoice(invoice_id, actor=None):
+        qs = Invoice.objects.select_for_update(of=('self',)).select_related('patient', 'branch')
+        if actor and not actor.is_superuser and actor.role != User.ADMIN and getattr(actor, 'branch_id', None):
+            qs = qs.filter(branch_id=actor.branch_id)
         try:
-            return (
-                Invoice.objects.select_for_update(of=('self',))
-                .select_related('patient', 'branch')
-                .get(pk=invoice_id)
-            )
+            return qs.get(pk=invoice_id)
         except (Invoice.DoesNotExist, ValueError):
             raise Http404('Invoice not found.')
 
@@ -103,7 +102,7 @@ class BillingService:
     @staticmethod
     @transaction.atomic
     def set_discount(actor, invoice_id, amount, reason):
-        invoice = BillingService._lock_invoice(invoice_id)
+        invoice = BillingService._lock_invoice(invoice_id, actor=actor)
         if invoice.is_void:
             raise BusinessRuleError('Cannot apply a discount to a void invoice.', code='invoice_void')
         if amount > invoice.subtotal:
@@ -144,7 +143,7 @@ class BillingService:
     @staticmethod
     @transaction.atomic
     def _record_money(actor, invoice_id, kind, amount, method, key, reference='', reason=''):
-        invoice = BillingService._lock_invoice(invoice_id)
+        invoice = BillingService._lock_invoice(invoice_id, actor=actor)
         existing = BillingService._replay(key, invoice, kind, amount)
         if existing:
             return existing, invoice, False

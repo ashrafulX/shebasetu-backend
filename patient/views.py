@@ -1,16 +1,20 @@
+from drf_yasg.utils import swagger_auto_schema
+from rest_framework import status
 from rest_framework.decorators import action
 from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 from rest_framework.viewsets import ModelViewSet
 
 from api.pagination import DefaultPagination
-from api.permissions import is_schema_view
+from api.permissions import IsPatient, IsStaff, is_schema_view
 from appointment.models import Appointment
+from appointment.serializers import ConsultationSerializer
+from audit.services import AuditService
 from diagnostic.models import Report
 from diagnostic.serializers import ReportHistorySerializer
 from patient.models import Patient
 from patient.permissions import PatientPermission
-from patient.serializers import PatientSerializer
+from patient.serializers import ClaimPatientSerializer, PatientSerializer
 from patient.services import PatientService
 from users.models import User
 
@@ -43,12 +47,43 @@ class PatientViewSet(ModelViewSet):
             self.request.user, serializer.instance, **serializer.validated_data,
         )
 
+    @action(detail=False, methods=['get'], permission_classes=[IsStaff])
+    def duplicates(self, request):
+        phone = request.query_params.get('phone', '')
+        matches = PatientService.find_duplicates(phone)
+        return Response(PatientSerializer(matches, many=True).data, status=status.HTTP_200_OK)
+
+    @swagger_auto_schema(request_body=None)
+    @action(detail=True, methods=['post'], permission_classes=[IsStaff])
+    def claim_code(self, request, pk=None):
+        code, expires_at = PatientService.issue_claim_code(request.user, pk)
+        return Response({'claim_code': code, 'expires_at': expires_at}, status=status.HTTP_200_OK)
+
+    @swagger_auto_schema(request_body=ClaimPatientSerializer, responses={200: PatientSerializer})
+    @action(detail=False, methods=['post'], permission_classes=[IsPatient])
+    def claim(self, request):
+        serializer = ClaimPatientSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        patient = PatientService.claim(
+            request.user,
+            claim_code=serializer.validated_data['claim_code'],
+            date_of_birth=serializer.validated_data['date_of_birth'],
+        )
+        return Response(PatientSerializer(patient).data, status=status.HTTP_200_OK)
+
     @action(detail=True, methods=['get'])
     def history(self, request, pk=None):
         patient = self.get_object()
+        if request.user.pk != patient.user_id:
+            AuditService.record(
+                request.user,
+                'patient.history_viewed',
+                patient,
+                branch_id=patient.registered_branch_id,
+            )
         appointments = list(
             Appointment.objects.filter(patient=patient)
-            .select_related('doctor__user', 'clinic', 'schedule')
+            .select_related('doctor__user', 'clinic', 'schedule', 'consultation')
             .order_by('-date', '-start_time')[:50]
         )
         reports = list(
@@ -70,6 +105,11 @@ class PatientViewSet(ModelViewSet):
                     'clinic_name': appt.clinic.name,
                     'room': appt.schedule.room,
                     'reason': appt.reason,
+                    'consultation': (
+                        ConsultationSerializer(appt.consultation).data
+                        if getattr(appt, 'consultation', None) is not None
+                        else None
+                    ),
                 }
                 for appt in appointments
             ],

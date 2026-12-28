@@ -1,5 +1,5 @@
 from django.contrib import admin
-from appointment.models import Appointment
+from appointment.models import Appointment, Consultation
 
 # Register your models here.
 
@@ -10,3 +10,10 @@ class AppointmentAdmin(admin.ModelAdmin):
     list_filter = ('status', 'clinic', 'branch', 'date')
     search_fields = ('patient__full_name', 'patient__phone', 'doctor__user__first_name')
     list_select_related = ('patient', 'doctor__user', 'clinic', 'branch', 'schedule')
+
+
+@admin.register(Consultation)
+class ConsultationAdmin(admin.ModelAdmin):
+    list_display = ('appointment', 'recorded_by', 'follow_up_date', 'created_at')
+    search_fields = ('appointment__patient__full_name', 'diagnosis', 'prescription')
+    list_select_related = ('appointment__patient', 'appointment__doctor__user', 'recorded_by')

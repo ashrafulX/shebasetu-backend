@@ -45,6 +45,7 @@ INSTALLED_APPS = [
     'django.contrib.staticfiles',
     'drf_yasg',
     'rest_framework',
+    'rest_framework_simplejwt.token_blacklist',
     'djoser',
     'django_filters',
     'api',
@@ -174,12 +175,24 @@ REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': (
         'rest_framework_simplejwt.authentication.JWTAuthentication',
     ),
+    'DEFAULT_THROTTLE_CLASSES': (
+        'rest_framework.throttling.AnonRateThrottle',
+        'rest_framework.throttling.UserRateThrottle',
+    ),
+    'DEFAULT_THROTTLE_RATES': {
+        'anon': config('THROTTLE_ANON', default='120/min'),
+        'user': config('THROTTLE_USER', default='600/min'),
+        'login': config('THROTTLE_LOGIN', default='10/min'),
+    },
     'EXCEPTION_HANDLER': 'api.exceptions.api_exception_handler',
 }
 
 SIMPLE_JWT = {
     'AUTH_HEADER_TYPES': ('JWT',),
-    'ACCESS_TOKEN_LIFETIME': timedelta(days=1),
+    'ACCESS_TOKEN_LIFETIME': timedelta(hours=1),
+    'REFRESH_TOKEN_LIFETIME': timedelta(days=7),
+    'ROTATE_REFRESH_TOKENS': True,
+    'BLACKLIST_AFTER_ROTATION': True,
 }
 
 DJOSER = {
@@ -193,6 +206,8 @@ DJOSER = {
 }
 
 STAFF_MAX_DISCOUNT_PERCENT = 10
+SMS_PROVIDER = config('SMS_PROVIDER', default='notification.providers.ConsoleSmsProvider')
+CRON_SECRET = config('CRON_SECRET', default='')
 
 SWAGGER_SETTINGS = {
     'SECURITY_DEFINITIONS': {

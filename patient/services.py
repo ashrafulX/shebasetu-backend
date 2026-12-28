@@ -1,8 +1,25 @@
-from django.db import IntegrityError, transaction
+import re
+import secrets
+from datetime import timedelta
 
-from api.exceptions import ConflictError
+from django.contrib.auth.hashers import check_password, make_password
+from django.db import IntegrityError, transaction
+from django.db.models import Q
+from django.http import Http404
+from django.utils import timezone
+
+from api.exceptions import BusinessRuleError, ConflictError
 from audit.services import AuditService
 from patient.models import Patient
+
+CLAIM_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'
+
+
+def normalize_phone(phone):
+    digits = re.sub(r'\D', '', str(phone or ''))
+    if digits.startswith('880') and len(digits) > 10:
+        return digits[2:]
+    return digits
 
 
 class PatientService:
@@ -22,6 +39,17 @@ class PatientService:
         return ConflictError('A conflicting patient record already exists.', code='duplicate_patient')
 
     @staticmethod
+    def find_duplicates(phone):
+        normalized = normalize_phone(phone)
+        if len(normalized) < 4:
+            return Patient.objects.none()
+        variants = {normalized, f'88{normalized}', f'+88{normalized}'}
+        return (
+            Patient.objects.select_related('user', 'registered_branch')
+            .filter(Q(phone__in=variants) | Q(phone__endswith=normalized))[:10]
+        )
+
+    @staticmethod
     @transaction.atomic
     def register(actor, **data):
         data.pop('version', None)
@@ -34,6 +62,8 @@ class PatientService:
                     code='patient_exists',
                 )
             data['user'] = actor
+        elif not data.get('registered_branch') and getattr(actor, 'branch_id', None):
+            data['registered_branch_id'] = actor.branch_id
         try:
             with transaction.atomic():
                 patient = Patient.objects.create(**data)
@@ -90,3 +120,63 @@ class PatientService:
         locked.user = patient.user
         locked.registered_branch = data.get('registered_branch', patient.registered_branch)
         return locked
+
+    @staticmethod
+    @transaction.atomic
+    def issue_claim_code(actor, patient_id):
+        try:
+            patient = Patient.objects.select_for_update(of=('self',)).get(pk=patient_id)
+        except (Patient.DoesNotExist, ValueError):
+            raise Http404('Patient not found.')
+        if patient.user_id:
+            raise BusinessRuleError('This patient already has an online account linked.', code='already_claimed')
+        code = ''.join(secrets.choice(CLAIM_ALPHABET) for _ in range(8))
+        expires_at = timezone.now() + timedelta(days=2)
+        patient.claim_code_hash = make_password(code)
+        patient.claim_code_expires = expires_at
+        patient.save(update_fields=['claim_code_hash', 'claim_code_expires'])
+        AuditService.record(
+            actor,
+            'patient.claim_code_issued',
+            patient,
+            branch_id=patient.registered_branch_id,
+        )
+        return f'{patient.pk}-{code}', expires_at
+
+    @staticmethod
+    @transaction.atomic
+    def claim(actor, claim_code, date_of_birth):
+        if Patient.objects.filter(user=actor).exists():
+            raise ConflictError('Patient profile already exists for this user.', code='patient_exists')
+
+        invalid = BusinessRuleError('This claim code is invalid or has expired.', code='invalid_claim_code')
+        pk_part, sep, secret = claim_code.strip().upper().partition('-')
+        if not sep or not pk_part.isdigit() or len(pk_part) > 9 or not secret:
+            raise invalid
+
+        patient = (
+            Patient.objects.select_for_update(of=('self',))
+            .select_related('registered_branch')
+            .filter(
+                pk=int(pk_part),
+                user__isnull=True,
+                claim_code_expires__gt=timezone.now(),
+                date_of_birth=date_of_birth,
+            )
+            .first()
+        )
+        if not patient or not patient.claim_code_hash or not check_password(secret, patient.claim_code_hash):
+            raise invalid
+
+        patient.user = actor
+        patient.claim_code_hash = ''
+        patient.claim_code_expires = None
+        patient.version += 1
+        patient.save(update_fields=['user', 'claim_code_hash', 'claim_code_expires', 'version', 'updated_at'])
+        AuditService.record(
+            actor,
+            'patient.claimed',
+            patient,
+            branch_id=patient.registered_branch_id,
+        )
+        return patient

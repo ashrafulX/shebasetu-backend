@@ -25,6 +25,7 @@ from billing.serializers import (
     TransactionSerializer,
 )
 from billing.services import BillingService
+from users.models import User
 
 # Create your views here.
 
@@ -54,6 +55,9 @@ class InvoiceViewSet(ReadOnlyModelViewSet):
                 queryset=Transaction.objects.select_related('created_by', 'branch', 'invoice__patient'),
             ),
         )
+        user = self.request.user
+        if not user.is_superuser and user.role != User.ADMIN and user.branch_id:
+            queryset = queryset.filter(branch_id=user.branch_id)
         inv_status = self.request.query_params.get('status', '').upper()
         if inv_status == 'PAID':
             queryset = queryset.filter(is_void=False, total=F('paid') - F('refunded'))
@@ -135,10 +139,16 @@ class InvoiceViewSet(ReadOnlyModelViewSet):
         query = ReportQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
         data = query.validated_data
+        user = request.user
+        scoped_branch = (
+            user.branch_id
+            if not user.is_superuser and user.role != User.ADMIN and user.branch_id
+            else data.get('branch')
+        )
         result = BillingService.financial_report(
             start_date=data.get('start_date'),
             end_date=data.get('end_date'),
-            branch_id=data.get('branch'),
+            branch_id=scoped_branch,
         )
         return Response(result, status=status.HTTP_200_OK)
 
@@ -153,7 +163,11 @@ class TransactionViewSet(ReadOnlyModelViewSet):
     def get_queryset(self):
         if is_schema_view(self):
             return Transaction.objects.none()
-        return Transaction.objects.select_related('invoice__patient', 'branch', 'created_by')
+        queryset = Transaction.objects.select_related('invoice__patient', 'branch', 'created_by')
+        user = self.request.user
+        if not user.is_superuser and user.role != User.ADMIN and user.branch_id:
+            queryset = queryset.filter(branch_id=user.branch_id)
+        return queryset
 
     @action(detail=False, methods=['get'], permission_classes=[IsFinance])
     def export(self, request):

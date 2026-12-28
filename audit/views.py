@@ -3,7 +3,7 @@ from rest_framework.filters import SearchFilter
 from rest_framework.viewsets import ReadOnlyModelViewSet
 
 from api.pagination import DefaultPagination
-from api.permissions import IsAdmin, is_schema_view
+from api.permissions import IsSuperuser, is_schema_view
 from audit.models import AuditLog
 from audit.serializers import AuditLogSerializer
 
@@ -12,7 +12,7 @@ from audit.serializers import AuditLogSerializer
 
 class AuditLogViewSet(ReadOnlyModelViewSet):
     serializer_class = AuditLogSerializer
-    permission_classes = [IsAdmin]
+    permission_classes = [IsSuperuser]
     pagination_class = DefaultPagination
     filter_backends = [DjangoFilterBackend, SearchFilter]
     filterset_fields = ['action', 'actor_role', 'object_type', 'object_id', 'branch']

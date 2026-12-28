@@ -19,6 +19,7 @@ from api.permissions import (
     IsStaff,
     is_schema_view,
 )
+from audit.services import AuditService
 from diagnostic.models import Report, SampleLog, Test, TestOrder, TestOrderItem
 from diagnostic.permissions import TestOrderPermission
 from diagnostic.serializers import (
@@ -68,8 +69,10 @@ class TestOrderViewSet(ReadOnlyModelViewSet):
             )
         )
         user = self.request.user
-        if user.is_superuser or user.role in (User.STAFF, User.LAB_TECH, User.PATHOLOGIST, User.ADMIN):
+        if user.is_superuser or user.role == User.ADMIN:
             return queryset
+        if user.role in (User.STAFF, User.LAB_TECH, User.PATHOLOGIST):
+            return queryset.filter(branch_id=user.branch_id) if user.branch_id else queryset
         if user.role == User.DOCTOR:
             return queryset.filter(referred_by__user=user)
         return queryset.filter(patient__user=user)
@@ -111,6 +114,9 @@ class TestOrderItemViewSet(ReadOnlyModelViewSet):
                 queryset=Report.objects.select_related('prepared_by', 'reviewed_by').order_by('-version_no'),
             )
         )
+        user = self.request.user
+        if not user.is_superuser and user.role != User.ADMIN and user.branch_id:
+            queryset = queryset.filter(order__branch_id=user.branch_id)
         if self.request.query_params.get('overdue') == 'true':
             queryset = queryset.filter(
                 status__in=TestOrderItem.OVERDUE_STATUSES,
@@ -125,9 +131,13 @@ class TestOrderItemViewSet(ReadOnlyModelViewSet):
     @action(detail=False, methods=['get'], permission_classes=[IsLabPersonnel])
     def summary(self, request):
         queryset = TestOrderItem.objects.all()
-        branch = request.query_params.get('branch')
-        if branch and branch.isdigit():
-            queryset = queryset.filter(order__branch_id=branch)
+        user = request.user
+        if not user.is_superuser and user.role != User.ADMIN and user.branch_id:
+            queryset = queryset.filter(order__branch_id=user.branch_id)
+        else:
+            branch = request.query_params.get('branch')
+            if branch and branch.isdigit():
+                queryset = queryset.filter(order__branch_id=branch)
         return Response(DiagnosticService.summary(queryset), status=status.HTTP_200_OK)
 
     @swagger_auto_schema(responses={200: SampleLogSerializer(many=True)})
@@ -278,4 +288,11 @@ class ReportViewSet(ReadOnlyModelViewSet):
             now = timezone.now()
             Report.objects.filter(pk=report.pk, first_viewed_at__isnull=True).update(first_viewed_at=now)
             report.first_viewed_at = now
+        elif request.user.pk != report.item.order.patient.user_id:
+            AuditService.record(
+                request.user,
+                'report.viewed',
+                report,
+                branch_id=report.item.order.branch_id,
+            )
         return Response(self.get_serializer(report).data)

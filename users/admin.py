@@ -7,19 +7,20 @@ from users.models import User
 
 class CustomUserAdmin(UserAdmin):
     model = User
-    list_display = ('email', 'first_name', 'last_name', 'role', 'is_active')
-    list_filter = ('role', 'is_staff', 'is_active')
+    list_display = ('email', 'first_name', 'last_name', 'role', 'branch', 'is_active')
+    list_filter = ('role', 'branch', 'is_staff', 'is_active')
+    list_select_related = ('branch',)
 
     fieldsets = (
         (None, {'fields': ('email', 'password')}),
         ('Personal Info', {'fields': ('first_name', 'last_name', 'address', 'phone_number')}),
-        ('Permissions', {'fields': ('role', 'is_staff', 'is_active', 'is_superuser', 'groups', 'user_permissions')}),
+        ('Permissions', {'fields': ('role', 'branch', 'is_staff', 'is_active', 'is_superuser', 'groups', 'user_permissions')}),
         ('Important Dates', {'fields': ('last_login', 'date_joined')}),
     )
     add_fieldsets = (
         (None, {
             'classes': ('wide',),
-            'fields': ('email', 'first_name', 'last_name', 'role', 'password1', 'password2', 'is_staff', 'is_active'),
+            'fields': ('email', 'first_name', 'last_name', 'role', 'branch', 'password1', 'password2', 'is_staff', 'is_active'),
         }),
     )
     search_fields = ('email', 'first_name', 'last_name')

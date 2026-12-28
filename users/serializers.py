@@ -17,6 +17,6 @@ class UserSerializer(BaseUserSerializer):
         ref_name = 'CustomUser'
         fields = [
             'id', 'email', 'first_name',
-            'last_name', 'address', 'phone_number', 'role',
+            'last_name', 'address', 'phone_number', 'role', 'branch',
         ]
-        read_only_fields = ['role']
+        read_only_fields = ['role', 'branch']

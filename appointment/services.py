@@ -6,7 +6,7 @@ from django.http import Http404
 from django.utils import timezone
 
 from api.exceptions import BusinessRuleError, ConflictError
-from appointment.models import Appointment
+from appointment.models import Appointment, Consultation
 from audit.services import AuditService
 from clinic.models import DoctorSchedule
 from clinic.services import SlotService, lock_doctor
@@ -90,20 +90,29 @@ class AppointmentService:
         return appointment
 
     @staticmethod
-    def _claim_slot(schedule_id, target_date, start_time):
-        doctor_id = (
-            DoctorSchedule.objects.filter(pk=schedule_id)
-            .values_list('doctor_id', flat=True)
-            .first()
-        )
-        if doctor_id is None:
-            raise BusinessRuleError('This schedule does not exist.', code='schedule_not_found')
+    def _claim_slot(schedule_id, target_date, start_time, locked_doctor=None):
+        if locked_doctor is None:
+            doctor_id = (
+                DoctorSchedule.objects.filter(pk=schedule_id)
+                .values_list('doctor_id', flat=True)
+                .first()
+            )
+            if doctor_id is None:
+                raise BusinessRuleError('This schedule does not exist.', code='schedule_not_found')
+            doctor = lock_doctor(doctor_id)
+        else:
+            doctor = locked_doctor
 
-        doctor = lock_doctor(doctor_id)
         try:
             schedule = DoctorSchedule.objects.get(pk=schedule_id)
         except DoctorSchedule.DoesNotExist:
             raise BusinessRuleError('This schedule does not exist.', code='schedule_not_found')
+
+        if locked_doctor is not None and schedule.doctor_id != locked_doctor.pk:
+            raise BusinessRuleError(
+                'Choose a schedule belonging to the same doctor, or cancel and book a new appointment.',
+                code='different_doctor',
+            )
 
         if not schedule.is_active or not doctor.is_active or not doctor.clinic.is_active or not doctor.user.is_active:
             raise ConflictError('This chamber session is currently unavailable.', code='session_closed')
@@ -217,6 +226,67 @@ class AppointmentService:
             branch_id=updated.doctor.branch_id,
         )
         return updated
+
+    @staticmethod
+    @transaction.atomic
+    def reschedule(actor, appointment_id, schedule_id, target_date, start_time):
+        appointment = AppointmentService._lock_for_update(appointment_id)
+        is_staff_or_admin = actor.is_superuser or actor.role in (User.STAFF, User.ADMIN)
+        if not is_staff_or_admin and appointment.patient.user_id != actor.id and appointment.doctor.user_id != actor.id:
+            raise Http404('Appointment not found.')
+
+        if appointment.status not in (Appointment.BOOKED, Appointment.NEEDS_RESCHEDULE):
+            raise ConflictError(
+                'Only an upcoming or displaced appointment can be rescheduled.',
+                code='invalid_status',
+                current_status=appointment.status,
+            )
+
+        doctor, schedule, slot = AppointmentService._claim_slot(
+            schedule_id, target_date, start_time, locked_doctor=appointment.doctor,
+        )
+        before = f'{appointment.date} {appointment.start_time:%H:%M}'
+        appointment.schedule = schedule
+        appointment.branch_id = doctor.branch_id
+        appointment.date = target_date
+        appointment.start_time = start_time
+        appointment.serial = slot['serial']
+        appointment.status = Appointment.BOOKED
+        appointment.cancel_reason = ''
+        appointment.checked_in_at = None
+        appointment.called_at = None
+        appointment.requeued_at = None
+        appointment.missed_calls = 0
+        try:
+            with transaction.atomic():
+                appointment.save(update_fields=[
+                    'schedule', 'branch', 'date', 'start_time', 'serial', 'status',
+                    'cancel_reason', 'checked_in_at', 'called_at', 'requeued_at',
+                    'missed_calls', 'updated_at',
+                ])
+        except IntegrityError as err:
+            raise AppointmentService._explain_integrity_error(err)
+
+        from notification.models import Notification
+        from notification.services import NotificationService
+
+        NotificationService.notify(
+            patient_id=appointment.patient_id,
+            title='Appointment Rescheduled',
+            body=(
+                f'Your appointment with {doctor.name} has been moved to '
+                f'{target_date:%d %b %Y} at {start_time:%I:%M %p} (Serial #{slot["serial"]}).'
+            ),
+            kind=Notification.INFO,
+        )
+        AuditService.record(
+            actor,
+            'appointment.rescheduled',
+            appointment,
+            changes={'slot': [before, f'{target_date} {start_time:%H:%M}'], 'serial': slot['serial']},
+            branch_id=doctor.branch_id,
+        )
+        return appointment
 
     @staticmethod
     @transaction.atomic
@@ -475,3 +545,35 @@ class QueueService:
             branch_id=updated.doctor.branch_id,
         )
         return updated
+
+
+class ConsultationService:
+    @staticmethod
+    @transaction.atomic
+    def record(actor, appointment_id, diagnosis, prescription='', advice='', follow_up_date=None):
+        appointment = AppointmentService._lock_for_update(appointment_id)
+        if not actor.is_superuser and actor.role == User.DOCTOR and appointment.doctor.user_id != actor.id:
+            raise Http404('Appointment not found.')
+        if appointment.status not in (Appointment.IN_CONSULTATION, Appointment.COMPLETED):
+            raise ConflictError(
+                'Consultation notes can only be recorded during or after the consultation.',
+                code='invalid_status',
+                current_status=appointment.status,
+            )
+        consultation, created = Consultation.objects.update_or_create(
+            appointment=appointment,
+            defaults={
+                'diagnosis': diagnosis,
+                'prescription': prescription,
+                'advice': advice,
+                'follow_up_date': follow_up_date,
+                'recorded_by': actor,
+            },
+        )
+        AuditService.record(
+            actor,
+            'consultation.recorded' if created else 'consultation.updated',
+            consultation,
+            branch_id=appointment.doctor.branch_id,
+        )
+        return consultation, created

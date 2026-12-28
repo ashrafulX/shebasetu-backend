@@ -35,6 +35,8 @@ class Patient(models.Model):
         related_name='registered_patients',
     )
     version = models.PositiveIntegerField(default=1)
+    claim_code_hash = models.CharField(max_length=128, blank=True)
+    claim_code_expires = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
