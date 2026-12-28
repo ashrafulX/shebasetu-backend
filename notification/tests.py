@@ -256,3 +256,181 @@ class DoctorUnavailabilityAndNotificationTests(APITestCase):
         self.client.force_authenticate(user=self.doc_b_user)
         res_other = self.client.post(f'/api/v1/leaves/{leave_id}/cancel/')
         self.assertEqual(res_other.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_tomorrow_leave_notifies_all_booked_patients_for_tomorrow(self):
+        tomorrow = timezone.localdate() + timedelta(days=1)
+        sched_tomorrow = DoctorSchedule.objects.create(
+            doctor=self.doc_a,
+            weekday=tomorrow.weekday(),
+            start_time=time(16, 0),
+            end_time=time(22, 0),
+            slot_minutes=30,
+            room='205',
+        )
+        tomorrow_appts = []
+        for idx, (user, patient) in enumerate(self.patient_users):
+            appt = Appointment.objects.create(
+                patient=patient,
+                doctor=self.doc_a,
+                clinic=self.clinic,
+                schedule=sched_tomorrow,
+                date=tomorrow,
+                start_time=time(16 + (idx // 2), 30 * (idx % 2)),
+                serial=idx + 1,
+                booked_by=user,
+            )
+            tomorrow_appts.append(appt)
+
+        self.client.force_authenticate(user=self.doc_a_user)
+        with CaptureQueriesContext(connection) as ctx:
+            res = self.client.post('/api/v1/leaves/', {
+                'start_date': tomorrow.isoformat(),
+                'end_date': tomorrow.isoformat(),
+                'reason': 'Will not be in Dhaka tomorrow',
+            })
+            self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res.data['affected_appointments'], 3)
+        self.assertFalse(res.data['is_emergency'])
+        self.assertNoDuplicateQueries(ctx)
+
+        for appt in tomorrow_appts:
+            appt.refresh_from_db()
+            self.assertEqual(appt.status, Appointment.NEEDS_RESCHEDULE)
+
+        for user, _ in self.patient_users:
+            self.client.force_authenticate(user=user)
+            notifs = self.client.get('/api/v1/notifications/').data['results']
+            self.assertEqual(len(notifs), 1)
+            self.assertIn('Will not be in Dhaka tomorrow', notifs[0]['body'])
+
+    def test_mid_session_emergency_leave_notifies_waiting_and_upcoming_skips_completed(self):
+        today = timezone.localdate()
+        sched_today = DoctorSchedule.objects.create(
+            doctor=self.doc_a,
+            weekday=today.weekday(),
+            start_time=time(0, 0),
+            end_time=time(23, 30),
+            slot_minutes=30,
+            room='301',
+        )
+
+        # Patient 0 already completed consultation earlier today
+        u_done = User.objects.create_user(
+            email='done_today@sebasetu.com',
+            password='Password123!',
+            role=User.PATIENT,
+        )
+        p_done = Patient.objects.create(
+            user=u_done,
+            full_name='Completed Patient',
+            phone='01780000001',
+            date_of_birth=date(1990, 1, 1),
+            gender='M',
+        )
+        appt_completed = Appointment.objects.create(
+            patient=p_done,
+            doctor=self.doc_a,
+            clinic=self.clinic,
+            schedule=sched_today,
+            date=today,
+            start_time=time(0, 0),
+            serial=1,
+            status=Appointment.COMPLETED,
+            booked_by=u_done,
+        )
+
+        # Patient 1 checked in earlier and still waiting in lobby
+        appt_waiting = Appointment.objects.create(
+            patient=self.patient_users[0][1],
+            doctor=self.doc_a,
+            clinic=self.clinic,
+            schedule=sched_today,
+            date=today,
+            start_time=time(0, 30),
+            serial=2,
+            status=Appointment.CHECKED_IN,
+            booked_by=self.patient_users[0][0],
+        )
+
+        # Patient 2 currently in consultation when emergency occurs
+        appt_in_consult = Appointment.objects.create(
+            patient=self.patient_users[1][1],
+            doctor=self.doc_a,
+            clinic=self.clinic,
+            schedule=sched_today,
+            date=today,
+            start_time=time(1, 0),
+            serial=3,
+            status=Appointment.IN_CONSULTATION,
+            booked_by=self.patient_users[1][0],
+        )
+
+        # Patient 3 has upcoming slot later today
+        appt_upcoming = Appointment.objects.create(
+            patient=self.patient_users[2][1],
+            doctor=self.doc_a,
+            clinic=self.clinic,
+            schedule=sched_today,
+            date=today,
+            start_time=time(23, 0),
+            serial=47,
+            status=Appointment.BOOKED,
+            booked_by=self.patient_users[2][0],
+        )
+
+        # Doctor declares immediate emergency leave from login panel
+        self.client.force_authenticate(user=self.doc_a_user)
+        with CaptureQueriesContext(connection) as ctx:
+            res = self.client.post('/api/v1/leaves/emergency/', {
+                'reason': 'Sudden surgical emergency',
+            })
+            self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(res.data['is_emergency'])
+        self.assertEqual(res.data['affected_appointments'], 3)
+        self.assertNoDuplicateQueries(ctx)
+
+        # Completed patient is untouched and gets NO notification
+        appt_completed.refresh_from_db()
+        self.assertEqual(appt_completed.status, Appointment.COMPLETED)
+        self.client.force_authenticate(user=u_done)
+        self.assertEqual(len(self.client.get('/api/v1/notifications/').data['results']), 0)
+
+        # Waiting, in-consultation, and upcoming patients all displaced and notified
+        for appt, (user, _) in zip(
+            (appt_waiting, appt_in_consult, appt_upcoming),
+            self.patient_users,
+        ):
+            appt.refresh_from_db()
+            self.assertEqual(appt.status, Appointment.NEEDS_RESCHEDULE)
+            self.client.force_authenticate(user=user)
+            notifs = self.client.get('/api/v1/notifications/').data['results']
+            self.assertEqual(len(notifs), 1)
+            self.assertIn('Emergency', notifs[0]['title'])
+            self.assertIn('sorry', notifs[0]['body'].lower())
+            self.assertIn('Sudden surgical emergency', notifs[0]['body'])
+            self.assertEqual(notifs[0]['kind'], Notification.URGENT)
+
+        # Remaining slot later today is blocked as doctor_away
+        slots_res = self.client.get(
+            f'/api/v1/doctors/{self.doc_a.id}/slots/?date={today.isoformat()}'
+        )
+        slot_23 = next(s for s in slots_res.data[0]['slots'] if s['start_time'] == '23:00:00')
+        self.assertEqual(slot_23['status'], 'doctor_away')
+
+        # Attempting to book 23:00 today returns 409 doctor_unavailable
+        self.client.force_authenticate(user=self.other_user)
+        book_res = self.client.post('/api/v1/appointments/', {
+            'schedule': sched_today.id,
+            'date': today.isoformat(),
+            'start_time': '23:00:00',
+        })
+        self.assertEqual(book_res.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(book_res.data['code'], 'doctor_unavailable')
+
+    def test_emergency_leave_rbac_blocks_patients_and_staff(self):
+        for user in (self.patient_users[0][0], self.staff):
+            self.client.force_authenticate(user=user)
+            res = self.client.post('/api/v1/leaves/emergency/', {
+                'reason': 'Not allowed',
+            })
+            self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN)

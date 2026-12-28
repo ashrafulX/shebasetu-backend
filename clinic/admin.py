@@ -34,6 +34,6 @@ class DoctorScheduleAdmin(admin.ModelAdmin):
 
 @admin.register(DoctorLeave)
 class DoctorLeaveAdmin(admin.ModelAdmin):
-    list_display = ('doctor', 'start_date', 'end_date', 'reason', 'is_active')
-    list_filter = ('is_active', 'start_date')
+    list_display = ('doctor', 'start_date', 'end_date', 'reason', 'is_emergency', 'is_active')
+    list_filter = ('is_emergency', 'is_active', 'start_date')
     list_select_related = ('doctor__user',)

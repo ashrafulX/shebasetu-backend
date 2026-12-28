@@ -84,9 +84,9 @@ class LeaveSerializer(serializers.ModelSerializer):
         model = DoctorLeave
         fields = [
             'id', 'doctor', 'doctor_name', 'start_date', 'end_date',
-            'start_time', 'end_time', 'reason', 'is_active', 'created_at',
+            'start_time', 'end_time', 'reason', 'is_emergency', 'is_active', 'created_at',
         ]
-        read_only_fields = ['is_active', 'created_at']
+        read_only_fields = ['is_emergency', 'is_active', 'created_at']
 
     def validate(self, attrs):
         if attrs['end_date'] < attrs['start_date']:
@@ -98,3 +98,9 @@ class LeaveSerializer(serializers.ModelSerializer):
         if start_time and end_time <= start_time:
             raise serializers.ValidationError({'end_time': 'End time must be after start time.'})
         return attrs
+
+
+class EmergencyLeaveSerializer(serializers.Serializer):
+    doctor = serializers.PrimaryKeyRelatedField(queryset=Doctor.objects.all(), required=False)
+    reason = serializers.CharField(max_length=250)
+    end_date = serializers.DateField(required=False, allow_null=True)
