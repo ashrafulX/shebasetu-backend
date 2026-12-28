@@ -50,6 +50,7 @@ INSTALLED_APPS = [
     'api',
     'users',
     'clinic',
+    'patient',
 ]
 
 INTERNAL_IPS = [
