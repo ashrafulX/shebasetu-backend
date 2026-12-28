@@ -1,0 +1,36 @@
+# Environment & Secret Credentials
+.env
+*.env
+*.env.*
+*.env.local
+*.env.production
+token.json
+
+# Databases & Local Data
+db.sqlite3
+*.sqlite3
+
+# Python Virtual Environments & Cache
+venv/
+ENV/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Static & Media Storage
+staticfiles/
+media/
+
+# IDE & Editor Directories
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Operating System Files
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
