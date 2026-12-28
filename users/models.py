@@ -1,15 +1,27 @@
-from django.db import models
 from django.contrib.auth.models import AbstractUser
+from django.db import models
 from users.managers import CustomUserManager
 
 # Create your models here.
 
 
 class User(AbstractUser):
+    PATIENT = 'PATIENT'
+    DOCTOR = 'DOCTOR'
+    STAFF = 'STAFF'
+    ADMIN = 'ADMIN'
+    ROLE_CHOICES = [
+        (PATIENT, 'Patient'),
+        (DOCTOR, 'Doctor'),
+        (STAFF, 'Staff'),
+        (ADMIN, 'Admin'),
+    ]
+
     username = None
     email = models.EmailField(unique=True)
     address = models.TextField(blank=True, null=True)
     phone_number = models.CharField(max_length=15, blank=True, null=True)
+    role = models.CharField(max_length=20, choices=ROLE_CHOICES, default=PATIENT, db_index=True)
 
     USERNAME_FIELD = 'email'
     REQUIRED_FIELDS = []

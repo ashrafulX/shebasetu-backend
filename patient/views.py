@@ -1,33 +1,41 @@
 from rest_framework.filters import SearchFilter
-from rest_framework.permissions import IsAdminUser, IsAuthenticated
 from rest_framework.viewsets import ModelViewSet
 
 from api.pagination import DefaultPagination
+from api.permissions import RolePermission, is_schema_view
 from patient.models import Patient
 from patient.serializers import PatientSerializer
 from patient.services import PatientService
+from users.models import User
 
 # Create your views here.
 
 
 class PatientViewSet(ModelViewSet):
     serializer_class = PatientSerializer
+    permission_classes = [RolePermission]
+    action_roles = {
+        'list': (User.PATIENT, User.DOCTOR, User.STAFF, User.ADMIN),
+        'retrieve': (User.PATIENT, User.DOCTOR, User.STAFF, User.ADMIN),
+        'create': (User.PATIENT, User.STAFF, User.ADMIN),
+        'update': (User.PATIENT, User.STAFF, User.ADMIN),
+        'partial_update': (User.PATIENT, User.STAFF, User.ADMIN),
+        'destroy': (User.ADMIN,),
+    }
     pagination_class = DefaultPagination
     filter_backends = [SearchFilter]
     search_fields = ['full_name', 'phone']
 
-    def get_permissions(self):
-        if self.request.method == 'DELETE':
-            return [IsAdminUser()]
-        return [IsAuthenticated()]
-
     def get_queryset(self):
-        if getattr(self, 'swagger_fake_view', False):
+        if is_schema_view(self):
             return Patient.objects.none()
         queryset = Patient.objects.select_related('user')
-        if self.request.user.is_staff:
+        user = self.request.user
+        if user.is_superuser or user.role in (User.STAFF, User.ADMIN):
             return queryset
-        return queryset.filter(user=self.request.user)
+        if user.role == User.DOCTOR:
+            return queryset.filter(appointments__doctor__user=user).distinct()
+        return queryset.filter(user=user)
 
     def perform_create(self, serializer):
         serializer.instance = PatientService.register(self.request.user, **serializer.validated_data)
