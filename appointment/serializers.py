@@ -21,9 +21,14 @@ class AppointmentSerializer(serializers.ModelSerializer):
             'doctor', 'doctor_name', 'specialty',
             'clinic', 'clinic_name', 'schedule', 'room',
             'date', 'start_time', 'serial', 'status', 'status_label',
-            'reason', 'cancel_reason', 'created_at',
+            'reason', 'cancel_reason',
+            'checked_in_at', 'called_at', 'completed_at', 'missed_calls',
+            'created_at',
         ]
-        read_only_fields = ['id', 'serial', 'status', 'cancel_reason', 'created_at']
+        read_only_fields = [
+            'id', 'serial', 'status', 'cancel_reason',
+            'checked_in_at', 'called_at', 'completed_at', 'missed_calls', 'created_at',
+        ]
 
 
 class BookAppointmentSerializer(serializers.Serializer):
@@ -41,3 +46,49 @@ class BookAppointmentSerializer(serializers.Serializer):
 
 class CancelAppointmentSerializer(serializers.Serializer):
     reason = serializers.CharField(max_length=300, required=False, allow_blank=True, default='')
+
+
+class LiveAppointmentSerializer(serializers.Serializer):
+    appointment_id = serializers.UUIDField()
+    status = serializers.CharField()
+    status_label = serializers.CharField()
+    my_serial = serializers.IntegerField()
+    now_serving = serializers.IntegerField(allow_null=True)
+    ahead = serializers.IntegerField(allow_null=True)
+    doctor_id = serializers.IntegerField()
+    doctor_name = serializers.CharField()
+    clinic_name = serializers.CharField()
+    room = serializers.CharField()
+    date = serializers.DateField()
+    start_time = serializers.TimeField()
+    is_today = serializers.BooleanField()
+    pace_minutes = serializers.IntegerField(allow_null=True)
+    estimated_time = serializers.CharField(allow_null=True)
+
+
+class QueueSummarySerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    doctor_id = serializers.IntegerField()
+    doctor_name = serializers.CharField()
+    specialty = serializers.CharField()
+    clinic_id = serializers.IntegerField()
+    clinic_name = serializers.CharField()
+    room = serializers.CharField()
+    start_time = serializers.TimeField()
+    end_time = serializers.TimeField()
+    now_serving = serializers.IntegerField(allow_null=True)
+    waiting_count = serializers.IntegerField()
+    completed_count = serializers.IntegerField()
+    total_count = serializers.IntegerField()
+    pace_minutes = serializers.IntegerField()
+
+
+class PublicQueueDisplaySerializer(serializers.Serializer):
+    doctor_id = serializers.IntegerField()
+    doctor_name = serializers.CharField()
+    clinic_name = serializers.CharField()
+    room = serializers.CharField()
+    now_serving = serializers.IntegerField(allow_null=True)
+    next_serials = serializers.ListField(child=serializers.IntegerField())
+    waiting_count = serializers.IntegerField()
+    pace_minutes = serializers.IntegerField()

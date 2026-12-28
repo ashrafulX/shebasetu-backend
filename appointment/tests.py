@@ -362,3 +362,259 @@ class AppointmentAPITests(APITestCase):
             })
             self.assertEqual(res_cancel.status_code, status.HTTP_200_OK)
         self.assertNoDuplicateQueries(ctx)
+
+
+class QueueAPITests(APITestCase):
+    def setUp(self):
+        self.today = timezone.localdate()
+        self.admin = User.objects.create_superuser(
+            email='admin@sebasetu.com',
+            password='Password123!',
+            first_name='Admin',
+            last_name='User',
+        )
+        self.staff = User.objects.create_user(
+            email='staff@sebasetu.com',
+            password='Password123!',
+            first_name='Desk',
+            last_name='Staff',
+            role=User.STAFF,
+        )
+        self.doc_a_user = User.objects.create_user(
+            email='dr.a@sebasetu.com',
+            password='Password123!',
+            first_name='Doctor',
+            last_name='Alpha',
+            role=User.DOCTOR,
+        )
+        self.doc_b_user = User.objects.create_user(
+            email='dr.b@sebasetu.com',
+            password='Password123!',
+            first_name='Doctor',
+            last_name='Beta',
+            role=User.DOCTOR,
+        )
+        self.clinic = Clinic.objects.create(
+            name='SebaSetu Dhanmondi',
+            code='DHN',
+            address='Road 27',
+            phone='01700000001',
+        )
+        self.doc_a = Doctor.objects.create(
+            user=self.doc_a_user,
+            clinic=self.clinic,
+            specialty='Medicine',
+            qualification='MBBS',
+            consultation_fee='700.00',
+        )
+        self.doc_b = Doctor.objects.create(
+            user=self.doc_b_user,
+            clinic=self.clinic,
+            specialty='Cardiology',
+            qualification='MBBS, MD',
+            consultation_fee='900.00',
+        )
+        self.sched_a = DoctorSchedule.objects.create(
+            doctor=self.doc_a,
+            weekday=self.today.weekday(),
+            start_time=time(16, 0),
+            end_time=time(22, 0),
+            slot_minutes=30,
+            room='101',
+        )
+        self.sched_b = DoctorSchedule.objects.create(
+            doctor=self.doc_b,
+            weekday=self.today.weekday(),
+            start_time=time(16, 0),
+            end_time=time(22, 0),
+            slot_minutes=30,
+            room='102',
+        )
+
+        self.patients_a = []
+        self.appts_a = []
+        for idx in range(3):
+            u = User.objects.create_user(
+                email=f'pa{idx}@sebasetu.com',
+                password='Password123!',
+                role=User.PATIENT,
+            )
+            p = Patient.objects.create(
+                user=u,
+                full_name=f'Patient A{idx + 1}',
+                phone=f'0171000000{idx}',
+                date_of_birth=date(1992, 1, idx + 1),
+                gender='M',
+            )
+            a = Appointment.objects.create(
+                patient=p,
+                doctor=self.doc_a,
+                clinic=self.clinic,
+                schedule=self.sched_a,
+                date=self.today,
+                start_time=time(16 + (idx // 2), 30 * (idx % 2)),
+                serial=idx + 1,
+                booked_by=u,
+            )
+            self.patients_a.append((u, p))
+            self.appts_a.append(a)
+
+        self.patients_b = []
+        self.appts_b = []
+        for idx in range(3):
+            u = User.objects.create_user(
+                email=f'pb{idx}@sebasetu.com',
+                password='Password123!',
+                role=User.PATIENT,
+            )
+            p = Patient.objects.create(
+                user=u,
+                full_name=f'Patient B{idx + 1}',
+                phone=f'0172000000{idx}',
+                date_of_birth=date(1993, 1, idx + 1),
+                gender='F',
+            )
+            a = Appointment.objects.create(
+                patient=p,
+                doctor=self.doc_b,
+                clinic=self.clinic,
+                schedule=self.sched_b,
+                date=self.today,
+                start_time=time(16 + (idx // 2), 30 * (idx % 2)),
+                serial=idx + 1,
+                booked_by=u,
+            )
+            self.patients_b.append((u, p))
+            self.appts_b.append(a)
+
+    def assertNoDuplicateQueries(self, queries):
+        sql_list = [q['sql'] for q in queries]
+        duplicates = [sql for sql in set(sql_list) if sql_list.count(sql) > 1]
+        self.assertEqual(duplicates, [], f'Duplicate SQL queries detected: {duplicates}')
+
+    def test_multiple_doctors_independent_now_serving_and_patient_live_serial(self):
+        # Staff checks in all 3 patients for Doctor A and Doctor B
+        self.client.force_authenticate(user=self.staff)
+        for appt in self.appts_a + self.appts_b:
+            res = self.client.post(f'/api/v1/appointments/{appt.id}/check_in/')
+            self.assertEqual(res.status_code, status.HTTP_200_OK)
+            self.assertEqual(res.data['status'], Appointment.CHECKED_IN)
+
+        # Doctor A calls serial 1
+        self.client.force_authenticate(user=self.doc_a_user)
+        call_a1 = self.client.post(f'/api/v1/queues/{self.sched_a.id}/call_next/')
+        self.assertEqual(call_a1.status_code, status.HTTP_200_OK)
+        self.assertEqual(call_a1.data['serial'], 1)
+        self.assertEqual(call_a1.data['status'], Appointment.IN_CONSULTATION)
+
+        # Doctor A cannot call next while serial 1 is still in consultation
+        blocked = self.client.post(f'/api/v1/queues/{self.sched_a.id}/call_next/')
+        self.assertEqual(blocked.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(blocked.data['code'], 'consultation_open')
+
+        # Doctor B calls serial 1, completes it, and calls serial 2
+        self.client.force_authenticate(user=self.doc_b_user)
+        call_b1 = self.client.post(f'/api/v1/queues/{self.sched_b.id}/call_next/')
+        self.assertEqual(call_b1.status_code, status.HTTP_200_OK)
+        done_b1 = self.client.post(f'/api/v1/appointments/{self.appts_b[0].id}/complete/')
+        self.assertEqual(done_b1.status_code, status.HTTP_200_OK)
+        self.assertEqual(done_b1.data['status'], Appointment.COMPLETED)
+        call_b2 = self.client.post(f'/api/v1/queues/{self.sched_b.id}/call_next/')
+        self.assertEqual(call_b2.status_code, status.HTTP_200_OK)
+        self.assertEqual(call_b2.data['serial'], 2)
+
+        # Patient #3 of Doctor A checks live status: my_serial=3, now_serving=1, ahead=2
+        self.client.force_authenticate(user=self.patients_a[2][0])
+        with CaptureQueriesContext(connection) as ctx:
+            live_a3 = self.client.get(f'/api/v1/appointments/{self.appts_a[2].id}/live/')
+            self.assertEqual(live_a3.status_code, status.HTTP_200_OK)
+        self.assertEqual(live_a3.data['my_serial'], 3)
+        self.assertEqual(live_a3.data['now_serving'], 1)
+        self.assertEqual(live_a3.data['ahead'], 2)
+        self.assertLessEqual(len(ctx), 2)
+        self.assertNoDuplicateQueries(ctx)
+
+        # Patient #3 of Doctor B checks live status: my_serial=3, now_serving=2, ahead=1
+        self.client.force_authenticate(user=self.patients_b[2][0])
+        live_b3 = self.client.get(f'/api/v1/appointments/{self.appts_b[2].id}/live/')
+        self.assertEqual(live_b3.status_code, status.HTTP_200_OK)
+        self.assertEqual(live_b3.data['my_serial'], 3)
+        self.assertEqual(live_b3.data['now_serving'], 2)
+        self.assertEqual(live_b3.data['ahead'], 1)
+
+        # Public queues overview shows EACH doctor's current now_serving in <= 2 queries!
+        self.client.force_authenticate(user=None)
+        with CaptureQueriesContext(connection) as ctx:
+            overview = self.client.get('/api/v1/queues/')
+            self.assertEqual(overview.status_code, status.HTTP_200_OK)
+        self.assertLessEqual(len(ctx), 2)
+        self.assertNoDuplicateQueries(ctx)
+        by_sched = {row['id']: row for row in overview.data}
+        self.assertEqual(by_sched[self.sched_a.id]['now_serving'], 1)
+        self.assertEqual(by_sched[self.sched_b.id]['now_serving'], 2)
+
+        # Public display screen shows serials only (no patient names) in <= 2 queries
+        with CaptureQueriesContext(connection) as ctx:
+            display = self.client.get(f'/api/v1/queues/{self.sched_a.id}/display/')
+            self.assertEqual(display.status_code, status.HTTP_200_OK)
+        self.assertEqual(display.data['now_serving'], 1)
+        self.assertEqual(display.data['next_serials'], [2, 3])
+        self.assertLessEqual(len(ctx), 2)
+        self.assertNoDuplicateQueries(ctx)
+
+    def test_skip_requeues_absent_patient_and_marks_no_show_after_three_misses(self):
+        self.client.force_authenticate(user=self.staff)
+        for appt in self.appts_a[:2]:
+            self.client.post(f'/api/v1/appointments/{appt.id}/check_in/')
+
+        self.client.force_authenticate(user=self.doc_a_user)
+        # Call serial 1, skip once -> requeued behind serial 2
+        self.client.post(f'/api/v1/queues/{self.sched_a.id}/call_next/')
+        skip1 = self.client.post(f'/api/v1/appointments/{self.appts_a[0].id}/skip/')
+        self.assertEqual(skip1.status_code, status.HTTP_200_OK)
+        self.assertEqual(skip1.data['status'], Appointment.CHECKED_IN)
+        self.assertEqual(skip1.data['missed_calls'], 1)
+
+        # Next call now picks serial 2
+        call2 = self.client.post(f'/api/v1/queues/{self.sched_a.id}/call_next/')
+        self.assertEqual(call2.data['serial'], 2)
+        self.client.post(f'/api/v1/appointments/{self.appts_a[1].id}/complete/')
+
+        # Call serial 1 again twice more -> 3rd skip marks NO_SHOW
+        self.client.post(f'/api/v1/queues/{self.sched_a.id}/call_next/')
+        self.client.post(f'/api/v1/appointments/{self.appts_a[0].id}/skip/')
+        self.client.post(f'/api/v1/queues/{self.sched_a.id}/call_next/')
+        skip3 = self.client.post(f'/api/v1/appointments/{self.appts_a[0].id}/skip/')
+        self.assertEqual(skip3.status_code, status.HTTP_200_OK)
+        self.assertEqual(skip3.data['status'], Appointment.NO_SHOW)
+
+    def test_queue_rbac_enforced_between_doctors_staff_and_patients(self):
+        # Patient cannot check_in or call_next
+        self.client.force_authenticate(user=self.patients_a[0][0])
+        self.assertEqual(
+            self.client.post(f'/api/v1/appointments/{self.appts_a[0].id}/check_in/').status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        self.assertEqual(
+            self.client.post(f'/api/v1/queues/{self.sched_a.id}/call_next/').status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        # Staff checks in Doctor A's patient, but cannot call_next
+        self.client.force_authenticate(user=self.staff)
+        self.assertEqual(
+            self.client.post(f'/api/v1/appointments/{self.appts_a[0].id}/check_in/').status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(
+            self.client.post(f'/api/v1/queues/{self.sched_a.id}/call_next/').status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        # Doctor B cannot call_next on Doctor A's schedule
+        self.client.force_authenticate(user=self.doc_b_user)
+        self.assertEqual(
+            self.client.post(f'/api/v1/queues/{self.sched_a.id}/call_next/').status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
