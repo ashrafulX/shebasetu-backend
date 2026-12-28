@@ -49,6 +49,7 @@ INSTALLED_APPS = [
     'django_filters',
     'api',
     'users',
+    'clinic',
 ]
 
 INTERNAL_IPS = [
@@ -165,6 +166,7 @@ REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': (
         'rest_framework_simplejwt.authentication.JWTAuthentication',
     ),
+    'EXCEPTION_HANDLER': 'api.exceptions.api_exception_handler',
 }
 
 SIMPLE_JWT = {
