@@ -12,9 +12,10 @@ from rest_framework.viewsets import GenericViewSet, ModelViewSet
 from api.exceptions import BusinessRuleError, ConflictError
 from api.pagination import DefaultPagination
 from api.permissions import IsAdminOrReadOnly, IsDoctor, is_schema_view
-from clinic.models import Clinic, Doctor, DoctorLeave, DoctorSchedule
+from clinic.models import Branch, Clinic, Doctor, DoctorLeave, DoctorSchedule
 from clinic.permissions import LeavePermission
 from clinic.serializers import (
+    BranchSerializer,
     ClinicSerializer,
     DaySlotsSerializer,
     DoctorSerializer,
@@ -41,17 +42,43 @@ class ClinicViewSet(ModelViewSet):
     ordering_fields = ['name', 'created_at']
 
 
+class BranchViewSet(ModelViewSet):
+    serializer_class = BranchSerializer
+    permission_classes = [IsAdminOrReadOnly]
+    pagination_class = DefaultPagination
+    filter_backends = [DjangoFilterBackend, SearchFilter]
+    filterset_fields = ['clinic', 'is_active']
+    search_fields = ['name', 'code', 'address']
+
+    def get_queryset(self):
+        queryset = Branch.objects.select_related('clinic')
+        clinic_pk = self.kwargs.get('clinic_pk')
+        if clinic_pk is not None:
+            queryset = queryset.filter(clinic_id=clinic_pk)
+        return queryset
+
+    def perform_create(self, serializer):
+        extra = {}
+        clinic_pk = self.kwargs.get('clinic_pk')
+        if clinic_pk is not None:
+            extra['clinic_id'] = clinic_pk
+        try:
+            serializer.save(**extra)
+        except IntegrityError:
+            raise ConflictError('A branch with this name or code already exists.', code='branch_exists')
+
+
 class DoctorViewSet(ModelViewSet):
     serializer_class = DoctorSerializer
     permission_classes = [IsAdminOrReadOnly]
     pagination_class = DefaultPagination
     filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter]
-    filterset_fields = ['clinic', 'specialty', 'is_active']
-    search_fields = ['user__first_name', 'user__last_name', 'specialty', 'clinic__name']
+    filterset_fields = ['clinic', 'branch', 'specialty', 'is_active']
+    search_fields = ['user__first_name', 'user__last_name', 'specialty', 'clinic__name', 'branch__name']
     ordering_fields = ['consultation_fee']
 
     def get_queryset(self):
-        queryset = Doctor.objects.select_related('user', 'clinic')
+        queryset = Doctor.objects.select_related('user', 'clinic', 'branch')
         clinic_pk = self.kwargs.get('clinic_pk')
         if clinic_pk is not None:
             queryset = queryset.filter(clinic_id=clinic_pk)

@@ -7,6 +7,11 @@ from patient.models import Patient
 class PatientSerializer(serializers.ModelSerializer):
     mrn = serializers.CharField(read_only=True)
     user_email = serializers.EmailField(source='user.email', default=None, read_only=True)
+    registered_branch_name = serializers.CharField(
+        source='registered_branch.name',
+        default=None,
+        read_only=True,
+    )
     phone = serializers.RegexField(
         r'^\+?\d{10,15}$',
         error_messages={'invalid': 'Enter a valid phone number.'},
@@ -17,7 +22,8 @@ class PatientSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'mrn', 'user_email', 'full_name', 'phone',
             'date_of_birth', 'gender', 'blood_group',
-            'allergies', 'address', 'created_at',
+            'allergies', 'address', 'registered_branch', 'registered_branch_name',
+            'created_at',
         ]
         read_only_fields = ['created_at']
         validators = []

@@ -27,6 +27,13 @@ class Patient(models.Model):
     blood_group = models.CharField(max_length=3, choices=BLOOD_GROUPS, blank=True)
     allergies = models.CharField(max_length=300, blank=True)
     address = models.CharField(max_length=200, blank=True)
+    registered_branch = models.ForeignKey(
+        'clinic.Branch',
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='registered_patients',
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

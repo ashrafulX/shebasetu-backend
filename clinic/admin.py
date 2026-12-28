@@ -1,5 +1,5 @@
 from django.contrib import admin
-from clinic.models import Clinic, Doctor, DoctorLeave, DoctorSchedule
+from clinic.models import Branch, Clinic, Doctor, DoctorLeave, DoctorSchedule
 
 # Register your models here.
 
@@ -9,6 +9,14 @@ class ClinicAdmin(admin.ModelAdmin):
     list_display = ('name', 'code', 'phone', 'is_active')
     search_fields = ('name', 'code')
     list_filter = ('is_active',)
+
+
+@admin.register(Branch)
+class BranchAdmin(admin.ModelAdmin):
+    list_display = ('name', 'code', 'clinic', 'phone', 'is_active')
+    search_fields = ('name', 'code', 'clinic__name')
+    list_filter = ('clinic', 'is_active')
+    list_select_related = ('clinic',)
 
 
 @admin.register(Doctor)
