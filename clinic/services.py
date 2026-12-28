@@ -1,10 +1,12 @@
 from datetime import datetime, timedelta
 
 from django.db import IntegrityError, transaction
+from django.http import Http404
 from django.utils import timezone
 
 from api.exceptions import BusinessRuleError, ConflictError
-from clinic.models import Doctor, DoctorSchedule
+from clinic.models import Doctor, DoctorLeave, DoctorSchedule
+from users.models import User
 
 
 def lock_doctor(doctor_id):
@@ -33,7 +35,7 @@ class SlotService:
         return slots
 
     @staticmethod
-    def slots(schedule, target_date, taken=None):
+    def slots(schedule, target_date, taken=None, leaves=None):
         if taken is None:
             from appointment.models import Appointment
             taken = set(
@@ -43,11 +45,22 @@ class SlotService:
                     status__in=Appointment.HOLDS_SLOT,
                 ).values_list('start_time', flat=True)
             )
+        if leaves is None:
+            leaves = list(
+                DoctorLeave.objects.filter(
+                    doctor_id=schedule.doctor_id,
+                    is_active=True,
+                    start_date__lte=target_date,
+                    end_date__gte=target_date,
+                )
+            )
         now = timezone.localtime()
         result = []
         for serial, start in SlotService.grid(schedule):
             if start in taken:
                 state = 'taken'
+            elif any(leave.covers(target_date, start) for leave in leaves):
+                state = 'doctor_away'
             elif target_date < now.date() or (target_date == now.date() and start <= now.time()):
                 state = 'past'
             else:
@@ -67,6 +80,7 @@ class SlotService:
             ).order_by('start_time')
         )
         taken_by_schedule = {}
+        leaves = []
         if schedules:
             rows = Appointment.objects.filter(
                 schedule_id__in=[s.id for s in schedules],
@@ -75,6 +89,15 @@ class SlotService:
             ).values_list('schedule_id', 'start_time')
             for sched_id, start in rows:
                 taken_by_schedule.setdefault(sched_id, set()).add(start)
+
+            leaves = list(
+                DoctorLeave.objects.filter(
+                    doctor=doctor,
+                    is_active=True,
+                    start_date__lte=target_date,
+                    end_date__gte=target_date,
+                )
+            )
 
         return [
             {
@@ -87,6 +110,7 @@ class SlotService:
                     schedule,
                     target_date,
                     taken=taken_by_schedule.get(schedule.id, set()),
+                    leaves=leaves,
                 ),
             }
             for schedule in schedules
@@ -151,3 +175,90 @@ class ScheduleService:
             raise ConflictError('Schedule could not be updated due to a conflict.', code='schedule_conflict')
         schedule.doctor = doctor
         return schedule
+
+    @staticmethod
+    @transaction.atomic
+    def add_leave(actor, doctor_id, start_date, end_date, reason, start_time=None, end_time=None):
+        from appointment.models import Appointment
+        from notification.models import Notification
+        from notification.services import NotificationService
+
+        doctor = lock_doctor(doctor_id)
+        today = timezone.localdate()
+        if end_date < today:
+            raise BusinessRuleError('Unavailability dates cannot be completely in the past.', code='invalid_dates')
+        if (end_date - start_date).days > 90:
+            raise BusinessRuleError('Record unavailability in periods of 90 days or less.', code='range_too_long')
+
+        try:
+            with transaction.atomic():
+                leave = DoctorLeave.objects.create(
+                    doctor=doctor,
+                    start_date=start_date,
+                    end_date=end_date,
+                    start_time=start_time,
+                    end_time=end_time,
+                    reason=reason,
+                    created_by=actor,
+                )
+        except IntegrityError:
+            raise ConflictError('Could not save unavailability record.', code='leave_conflict')
+
+        affected_qs = Appointment.objects.filter(
+            doctor=doctor,
+            date__range=(max(start_date, today), end_date),
+            status__in=(Appointment.BOOKED, Appointment.CHECKED_IN),
+        )
+        if start_time and end_time:
+            affected_qs = affected_qs.filter(start_time__gte=start_time, start_time__lt=end_time)
+
+        affected = list(
+            affected_qs.select_for_update(of=('self',)).only('id', 'patient_id', 'date', 'start_time')
+        )
+        if affected:
+            Appointment.objects.filter(pk__in=[a.pk for a in affected]).update(
+                status=Appointment.NEEDS_RESCHEDULE,
+                cancel_reason=reason[:300],
+                updated_at=timezone.now(),
+            )
+            NotificationService.notify_many([
+                {
+                    'patient_id': appt.patient_id,
+                    'title': 'Doctor Unavailable',
+                    'body': (
+                        f'We are sorry — {doctor.name} is unavailable on {appt.date:%d %b %Y} '
+                        f'at {appt.start_time:%I:%M %p} ({reason}). '
+                        f'Please reschedule or book another available slot.'
+                    ),
+                    'kind': Notification.URGENT,
+                }
+                for appt in affected
+            ])
+
+        leave.doctor = doctor
+        return leave, len(affected)
+
+    @staticmethod
+    @transaction.atomic
+    def cancel_leave(actor, leave_id):
+        doctor_id = (
+            DoctorLeave.objects.filter(pk=leave_id)
+            .values_list('doctor_id', flat=True)
+            .first()
+        )
+        if doctor_id is None:
+            raise Http404('Leave record not found.')
+
+        doctor = lock_doctor(doctor_id)
+        if not actor.is_superuser and actor.role == User.DOCTOR and doctor.user_id != actor.id:
+            raise Http404('Leave record not found.')
+
+        try:
+            leave = DoctorLeave.objects.select_for_update(of=('self',)).get(pk=leave_id)
+        except DoctorLeave.DoesNotExist:
+            raise Http404('Leave record not found.')
+
+        leave.is_active = False
+        leave.save(update_fields=['is_active'])
+        leave.doctor = doctor
+        return leave

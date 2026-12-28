@@ -52,6 +52,7 @@ INSTALLED_APPS = [
     'clinic',
     'patient',
     'appointment',
+    'notification',
 ]
 
 INTERNAL_IPS = [

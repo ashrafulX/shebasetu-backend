@@ -2,23 +2,27 @@ from django.db import IntegrityError
 from django.db.models import Count, Prefetch, Q
 from django_filters.rest_framework import DjangoFilterBackend
 from drf_yasg.utils import swagger_auto_schema
+from rest_framework import status
 from rest_framework.decorators import action
 from rest_framework.filters import OrderingFilter, SearchFilter
+from rest_framework.mixins import CreateModelMixin, ListModelMixin, RetrieveModelMixin
 from rest_framework.response import Response
-from rest_framework.viewsets import ModelViewSet
+from rest_framework.viewsets import GenericViewSet, ModelViewSet
 
-from api.exceptions import ConflictError
+from api.exceptions import BusinessRuleError, ConflictError
 from api.pagination import DefaultPagination
-from api.permissions import IsAdminOrReadOnly
-from clinic.models import Clinic, Doctor, DoctorSchedule
+from api.permissions import IsAdminOrReadOnly, RolePermission, is_schema_view
+from clinic.models import Clinic, Doctor, DoctorLeave, DoctorSchedule
 from clinic.serializers import (
     ClinicSerializer,
     DaySlotsSerializer,
     DoctorSerializer,
+    LeaveSerializer,
     ScheduleSerializer,
     SlotQuerySerializer,
 )
 from clinic.services import ScheduleService, SlotService
+from users.models import User
 
 # Create your views here.
 
@@ -94,3 +98,54 @@ class ScheduleViewSet(ModelViewSet):
         serializer.instance = ScheduleService.update_schedule(
             serializer.instance, **serializer.validated_data,
         )
+
+
+class LeaveViewSet(CreateModelMixin, ListModelMixin, RetrieveModelMixin, GenericViewSet):
+    serializer_class = LeaveSerializer
+    permission_classes = [RolePermission]
+    pagination_class = DefaultPagination
+    filter_backends = [DjangoFilterBackend]
+    filterset_fields = ['doctor', 'is_active']
+    action_roles = {
+        'list': (User.DOCTOR, User.STAFF, User.ADMIN),
+        'retrieve': (User.DOCTOR, User.STAFF, User.ADMIN),
+        'create': (User.DOCTOR, User.ADMIN),
+        'cancel': (User.DOCTOR, User.ADMIN),
+    }
+
+    def get_queryset(self):
+        if is_schema_view(self):
+            return DoctorLeave.objects.none()
+        queryset = DoctorLeave.objects.select_related('doctor__user')
+        user = self.request.user
+        if not user.is_superuser and user.role == User.DOCTOR:
+            return queryset.filter(doctor__user=user)
+        return queryset
+
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        user = request.user
+        if not user.is_superuser and user.role == User.DOCTOR:
+            doctor_id = Doctor.objects.filter(user=user).values_list('id', flat=True).first()
+            if doctor_id is None:
+                raise BusinessRuleError('Doctor profile not found for this account.', code='doctor_not_found')
+        else:
+            doctor_obj = data.pop('doctor', None)
+            if doctor_obj is None:
+                raise BusinessRuleError('Select a doctor.', code='doctor_required')
+            doctor_id = doctor_obj.pk
+
+        data.pop('doctor', None)
+        leave, affected = ScheduleService.add_leave(actor=user, doctor_id=doctor_id, **data)
+        return Response(
+            {**self.get_serializer(leave).data, 'affected_appointments': affected},
+            status=status.HTTP_201_CREATED,
+        )
+
+    @swagger_auto_schema(request_body=None, responses={200: LeaveSerializer})
+    @action(detail=True, methods=['post'])
+    def cancel(self, request, pk=None):
+        leave = ScheduleService.cancel_leave(request.user, pk)
+        return Response(self.get_serializer(leave).data, status=status.HTTP_200_OK)
