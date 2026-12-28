@@ -1,6 +1,7 @@
 from django.urls import include, path
 from rest_framework_nested import routers
 
+from analytics.views import AnalyticsViewSet
 from appointment.views import AppointmentViewSet, QueueViewSet
 from audit.views import AuditLogViewSet
 from billing.views import InvoiceViewSet, TransactionViewSet
@@ -27,6 +28,7 @@ router.register('reports', ReportViewSet, basename='reports')
 router.register('invoices', InvoiceViewSet, basename='invoices')
 router.register('transactions', TransactionViewSet, basename='transactions')
 router.register('audit-logs', AuditLogViewSet, basename='audit-logs')
+router.register('analytics', AnalyticsViewSet, basename='analytics')
 
 clinic_router = routers.NestedDefaultRouter(router, 'clinics', lookup='clinic')
 clinic_router.register('branches', BranchViewSet, basename='clinic-branches')

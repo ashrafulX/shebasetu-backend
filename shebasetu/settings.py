@@ -56,6 +56,7 @@ INSTALLED_APPS = [
     'diagnostic',
     'audit',
     'billing',
+    'analytics',
 ]
 
 INTERNAL_IPS = [
