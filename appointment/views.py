@@ -1,15 +1,14 @@
-from django.db.models import Q
 from django_filters.rest_framework import DjangoFilterBackend
 from drf_yasg.utils import swagger_auto_schema
 from rest_framework import status
 from rest_framework.decorators import action
 from rest_framework.filters import SearchFilter
-from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.viewsets import ReadOnlyModelViewSet
 
 from api.exceptions import BusinessRuleError
 from api.pagination import DefaultPagination
+from api.permissions import RolePermission, is_schema_view
 from appointment.models import Appointment
 from appointment.serializers import (
     AppointmentSerializer,
@@ -18,28 +17,37 @@ from appointment.serializers import (
 )
 from appointment.services import AppointmentService
 from patient.models import Patient
+from users.models import User
 
 # Create your views here.
 
 
 class AppointmentViewSet(ReadOnlyModelViewSet):
     serializer_class = AppointmentSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [RolePermission]
+    action_roles = {
+        'list': (User.PATIENT, User.DOCTOR, User.STAFF, User.ADMIN),
+        'retrieve': (User.PATIENT, User.DOCTOR, User.STAFF, User.ADMIN),
+        'create': (User.PATIENT, User.STAFF, User.ADMIN),
+        'cancel': (User.PATIENT, User.DOCTOR, User.STAFF, User.ADMIN),
+    }
     pagination_class = DefaultPagination
     filter_backends = [DjangoFilterBackend, SearchFilter]
     filterset_fields = ['date', 'status', 'doctor', 'clinic', 'schedule']
     search_fields = ['patient__full_name', 'patient__phone', 'doctor__user__first_name']
 
     def get_queryset(self):
-        if getattr(self, 'swagger_fake_view', False):
+        if is_schema_view(self):
             return Appointment.objects.none()
         queryset = Appointment.objects.select_related(
             'patient__user', 'doctor__user', 'clinic', 'schedule',
         )
         user = self.request.user
-        if user.is_staff:
+        if user.is_superuser or user.role in (User.STAFF, User.ADMIN):
             return queryset
-        return queryset.filter(Q(patient__user=user) | Q(doctor__user=user))
+        if user.role == User.DOCTOR:
+            return queryset.filter(doctor__user=user)
+        return queryset.filter(patient__user=user)
 
     @swagger_auto_schema(
         request_body=BookAppointmentSerializer,
@@ -50,7 +58,7 @@ class AppointmentViewSet(ReadOnlyModelViewSet):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        if request.user.is_staff:
+        if request.user.is_superuser or request.user.role in (User.STAFF, User.ADMIN):
             patient = data.get('patient')
             if not patient:
                 raise BusinessRuleError('Select a patient to book an appointment.', code='patient_required')

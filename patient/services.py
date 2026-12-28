@@ -23,7 +23,8 @@ class PatientService:
     @staticmethod
     @transaction.atomic
     def register(actor, **data):
-        if not actor.is_staff:
+        is_staff_or_admin = actor.is_superuser or actor.role in ('STAFF', 'ADMIN')
+        if not is_staff_or_admin:
             if Patient.objects.filter(user=actor).exists():
                 raise ConflictError(
                     'Patient profile already exists for this user.',
@@ -35,7 +36,7 @@ class PatientService:
                 patient = Patient.objects.create(**data)
         except IntegrityError as err:
             raise PatientService._explain_integrity_error(err)
-        if not actor.is_staff:
+        if not is_staff_or_admin:
             patient.user = actor
         return patient
 

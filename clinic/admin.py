@@ -18,6 +18,12 @@ class DoctorAdmin(admin.ModelAdmin):
     list_filter = ('clinic', 'specialty', 'is_active')
     list_select_related = ('user', 'clinic')
 
+    def formfield_for_foreignkey(self, db_field, request, **kwargs):
+        if db_field.name == 'user':
+            from users.models import User
+            kwargs['queryset'] = User.objects.filter(role=User.DOCTOR)
+        return super().formfield_for_foreignkey(db_field, request, **kwargs)
+
 
 @admin.register(DoctorSchedule)
 class DoctorScheduleAdmin(admin.ModelAdmin):

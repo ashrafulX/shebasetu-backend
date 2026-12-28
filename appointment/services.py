@@ -142,7 +142,8 @@ class AppointmentService:
         except Appointment.DoesNotExist:
             raise Http404('Appointment not found.')
 
-        if not actor.is_staff and appointment.patient.user_id != actor.id and appointment.doctor.user_id != actor.id:
+        is_staff_or_admin = actor.is_superuser or actor.role in ('STAFF', 'ADMIN')
+        if not is_staff_or_admin and appointment.patient.user_id != actor.id and appointment.doctor.user_id != actor.id:
             raise Http404('Appointment not found.')
 
         if appointment.status != Appointment.BOOKED:
@@ -151,7 +152,7 @@ class AppointmentService:
                 code='invalid_status',
             )
 
-        if not actor.is_staff:
+        if not is_staff_or_admin:
             starts_at = timezone.make_aware(datetime.combine(appointment.date, appointment.start_time))
             if starts_at <= timezone.now():
                 raise BusinessRuleError(
