@@ -1,5 +1,5 @@
 from django.contrib import admin
-from diagnostic.models import Report, Test, TestOrder, TestOrderItem
+from diagnostic.models import Report, SampleLog, Test, TestOrder, TestOrderItem
 
 # Register your models here.
 
@@ -21,14 +21,21 @@ class TestOrderAdmin(admin.ModelAdmin):
 
 @admin.register(TestOrderItem)
 class TestOrderItemAdmin(admin.ModelAdmin):
-    list_display = ('test', 'order', 'status', 'sample_code', 'collected_at', 'delivered_at')
+    list_display = ('test', 'order', 'status', 'sample_code', 'assigned_to', 'collected_at', 'due_at', 'delivered_at')
     list_filter = ('status', 'order__branch')
     search_fields = ('sample_code', 'order__patient__full_name', 'test__name')
-    list_select_related = ('test', 'order__patient', 'order__branch')
+    list_select_related = ('test', 'order__patient', 'order__branch', 'assigned_to')
+
+
+@admin.register(SampleLog)
+class SampleLogAdmin(admin.ModelAdmin):
+    list_display = ('item', 'from_status', 'to_status', 'actor', 'created_at')
+    list_filter = ('to_status', 'created_at')
+    list_select_related = ('item__test', 'actor')
 
 
 @admin.register(Report)
 class ReportAdmin(admin.ModelAdmin):
-    list_display = ('item', 'version_no', 'status', 'prepared_by', 'released_at')
-    list_filter = ('status', 'released_at')
-    list_select_related = ('item__test', 'item__order__patient', 'item__order__branch', 'prepared_by')
+    list_display = ('item', 'version_no', 'status', 'prepared_by', 'reviewed_by', 'approved_at')
+    list_filter = ('status', 'approved_at')
+    list_select_related = ('item__test', 'item__order__patient', 'item__order__branch', 'prepared_by', 'reviewed_by')

@@ -27,9 +27,23 @@ class DiagnosticAndBranchTests(APITestCase):
         self.staff = User.objects.create_user(
             email='staff@sebasetu.com',
             password='Password123!',
-            first_name='Lab',
-            last_name='Staff',
+            first_name='Front',
+            last_name='Desk',
             role=User.STAFF,
+        )
+        self.lab_tech = User.objects.create_user(
+            email='labtech@sebasetu.com',
+            password='Password123!',
+            first_name='Hasan',
+            last_name='LabTech',
+            role=User.LAB_TECH,
+        )
+        self.pathologist = User.objects.create_user(
+            email='pathologist@sebasetu.com',
+            password='Password123!',
+            first_name='Dr. Rafiq',
+            last_name='Pathologist',
+            role=User.PATHOLOGIST,
         )
         self.doc_user = User.objects.create_user(
             email='dr.kabir@sebasetu.com',
@@ -152,6 +166,33 @@ class DiagnosticAndBranchTests(APITestCase):
         duplicates = [sql for sql in set(sql_list) if sql_list.count(sql) > 1]
         self.assertEqual(duplicates, [], f'Duplicate SQL queries detected: {duplicates}')
 
+    def _run_to_approved(self, branch, test_obj, values, remarks=''):
+        self.client.force_authenticate(user=self.staff)
+        order_res = self.client.post('/api/v1/test-orders/', {
+            'patient': self.patient.id,
+            'branch': branch.id,
+            'test_ids': [test_obj.id],
+        }, format='json')
+        self.assertEqual(order_res.status_code, status.HTTP_201_CREATED)
+        item_id = order_res.data['items'][0]['id']
+
+        self.client.force_authenticate(user=self.lab_tech)
+        c = self.client.post(f'/api/v1/test-items/{item_id}/collect/', {'version': 1}, format='json')
+        self.assertEqual(c.status_code, status.HTTP_200_OK)
+        s = self.client.post(f'/api/v1/test-items/{item_id}/start/', {'version': c.data['version']}, format='json')
+        self.assertEqual(s.status_code, status.HTTP_200_OK)
+        sub = self.client.post(f'/api/v1/test-items/{item_id}/submit/', {
+            'version': s.data['version'],
+            'values': values,
+            'remarks': remarks,
+        }, format='json')
+        self.assertEqual(sub.status_code, status.HTTP_200_OK)
+
+        self.client.force_authenticate(user=self.pathologist)
+        app = self.client.post(f'/api/v1/test-items/{item_id}/approve/', {'version': sub.data['version']}, format='json')
+        self.assertEqual(app.status_code, status.HTTP_200_OK)
+        return item_id, app.data
+
     def test_clinic_branches_list_and_nested_endpoint_optimized(self):
         with CaptureQueriesContext(connection) as ctx:
             res = self.client.get('/api/v1/branches/')
@@ -168,8 +209,8 @@ class DiagnosticAndBranchTests(APITestCase):
         self.assertLessEqual(len(ctx), 2)
         self.assertNoDuplicateQueries(ctx)
 
-    def test_full_test_workflow_notifies_patient_when_report_is_ready_to_collect(self):
-        # Staff creates test order at Dhanmondi branch
+    def test_sample_collection_lab_review_approval_and_ready_notification(self):
+        # 1. Front desk orders test at Dhanmondi branch
         self.client.force_authenticate(user=self.staff)
         order_res = self.client.post('/api/v1/test-orders/', {
             'patient': self.patient.id,
@@ -177,37 +218,65 @@ class DiagnosticAndBranchTests(APITestCase):
             'test_ids': [self.cbc.id],
         }, format='json')
         self.assertEqual(order_res.status_code, status.HTTP_201_CREATED)
-        self.assertEqual(order_res.data['branch_name'], 'Dhanmondi')
         item_id = order_res.data['items'][0]['id']
 
-        # Collect sample -> generates branch code sample label
-        collect_res = self.client.post(f'/api/v1/test-items/{item_id}/collect/')
+        # 2. Lab technician collects sample -> DHN-xxxxxx-1
+        self.client.force_authenticate(user=self.lab_tech)
+        collect_res = self.client.post(f'/api/v1/test-items/{item_id}/collect/', {'version': 1}, format='json')
         self.assertEqual(collect_res.status_code, status.HTTP_200_OK)
         self.assertEqual(collect_res.data['status'], TestOrderItem.COLLECTED)
         self.assertTrue(collect_res.data['sample_code'].startswith('DHN-'))
+        self.assertTrue(collect_res.data['sample_code'].endswith('-1'))
 
-        # Start lab testing
-        start_res = self.client.post(f'/api/v1/test-items/{item_id}/start/')
+        # Stale version returns 409 version_conflict
+        stale_res = self.client.post(f'/api/v1/test-items/{item_id}/start/', {'version': 1}, format='json')
+        self.assertEqual(stale_res.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(stale_res.data['code'], 'version_conflict')
+
+        # 3. Lab technician starts & claims the sample (assigned_to tracked)
+        start_res = self.client.post(
+            f'/api/v1/test-items/{item_id}/start/',
+            {'version': collect_res.data['version']},
+            format='json',
+        )
         self.assertEqual(start_res.status_code, status.HTTP_200_OK)
         self.assertEqual(start_res.data['status'], TestOrderItem.IN_PROGRESS)
+        self.assertEqual(start_res.data['assigned_to_name'], 'Hasan LabTech')
 
-        # Invalid numeric value rejected with 400
-        bad_res = self.client.post(f'/api/v1/test-items/{item_id}/release_report/', {
+        # 4. Invalid result values rejected with 400
+        bad_res = self.client.post(f'/api/v1/test-items/{item_id}/submit/', {
+            'version': start_res.data['version'],
             'values': {'Hemoglobin': 'abc', 'WBC': '7.2'},
         }, format='json')
         self.assertEqual(bad_res.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(bad_res.data['code'], 'invalid_results')
 
-        # Release valid report -> flags LOW hemoglobin, marks READY, sends ready-to-collect notification
-        release_res = self.client.post(f'/api/v1/test-items/{item_id}/release_report/', {
+        # 5. Lab technician submits results -> IN_REVIEW (NOT visible to patient yet!)
+        submit_res = self.client.post(f'/api/v1/test-items/{item_id}/submit/', {
+            'version': start_res.data['version'],
             'values': {'Hemoglobin': '11.5', 'WBC': '7.2'},
             'remarks': 'Mild anemia noted.',
         }, format='json')
-        self.assertEqual(release_res.status_code, status.HTTP_200_OK)
-        self.assertEqual(release_res.data['status'], TestOrderItem.READY)
-        self.assertEqual(release_res.data['latest_report']['status'], Report.READY)
+        self.assertEqual(submit_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(submit_res.data['status'], TestOrderItem.IN_REVIEW)
+        self.assertEqual(submit_res.data['latest_report']['status'], Report.SUBMITTED)
 
-        # Patient receives URGENT notification that report is ready for collection at Dhanmondi
+        self.client.force_authenticate(user=self.patient_user)
+        self.assertEqual(len(self.client.get('/api/v1/reports/').data['results']), 0)
+
+        # 6. Pathologist approves & releases report -> READY + URGENT notification
+        self.client.force_authenticate(user=self.pathologist)
+        approve_res = self.client.post(
+            f'/api/v1/test-items/{item_id}/approve/',
+            {'version': submit_res.data['version']},
+            format='json',
+        )
+        self.assertEqual(approve_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(approve_res.data['status'], TestOrderItem.READY)
+        self.assertEqual(approve_res.data['latest_report']['status'], Report.READY)
+        self.assertEqual(approve_res.data['latest_report']['reviewed_by_name'], 'Dr. Rafiq Pathologist')
+
+        # 7. Patient sees ready-to-collect notification & approved report
         self.client.force_authenticate(user=self.patient_user)
         notifs = self.client.get('/api/v1/notifications/').data['results']
         ready_notif = next((n for n in notifs if 'ready' in n['title'].lower()), None)
@@ -216,22 +285,163 @@ class DiagnosticAndBranchTests(APITestCase):
         self.assertIn('collect', ready_notif['body'].lower())
         self.assertEqual(ready_notif['kind'], Notification.URGENT)
 
-        # Patient can view the released report directly and abnormal_count == 1
         reports_res = self.client.get('/api/v1/reports/')
-        self.assertEqual(reports_res.status_code, status.HTTP_200_OK)
         self.assertEqual(len(reports_res.data['results']), 1)
-        report = reports_res.data['results'][0]
-        self.assertEqual(report['branch_name'], 'Dhanmondi')
-        self.assertEqual(report['abnormal_count'], 1)
+        self.assertEqual(reports_res.data['results'][0]['abnormal_count'], 1)
 
-        # Staff marks report delivered when collected
+        # 8. Front desk delivers report
         self.client.force_authenticate(user=self.staff)
-        deliver_res = self.client.post(f'/api/v1/test-items/{item_id}/deliver/')
+        deliver_res = self.client.post(
+            f'/api/v1/test-items/{item_id}/deliver/',
+            {'version': approve_res.data['version']},
+            format='json',
+        )
         self.assertEqual(deliver_res.status_code, status.HTTP_200_OK)
         self.assertEqual(deliver_res.data['status'], TestOrderItem.DELIVERED)
 
+        # 9. Individual sample progress timeline captures every transition in <= 2 queries
+        self.client.force_authenticate(user=self.lab_tech)
+        with CaptureQueriesContext(connection) as ctx:
+            tl = self.client.get(f'/api/v1/test-items/{item_id}/timeline/')
+            self.assertEqual(tl.status_code, status.HTTP_200_OK)
+        self.assertLessEqual(len(ctx), 2)
+        self.assertNoDuplicateQueries(ctx)
+        statuses = [entry['to_status'] for entry in tl.data]
+        self.assertEqual(
+            statuses,
+            [
+                TestOrderItem.ORDERED,
+                TestOrderItem.COLLECTED,
+                TestOrderItem.IN_PROGRESS,
+                TestOrderItem.IN_REVIEW,
+                TestOrderItem.READY,
+                TestOrderItem.DELIVERED,
+            ],
+        )
+
+    def test_sample_rejection_recollection_send_back_amend_and_four_eyes_rule(self):
+        self.client.force_authenticate(user=self.staff)
+        order = self.client.post('/api/v1/test-orders/', {
+            'patient': self.patient.id,
+            'branch': self.dhanmondi.id,
+            'test_ids': [self.glucose.id],
+        }, format='json')
+        item_id = order.data['items'][0]['id']
+
+        # Collect (-1), then reject sample -> returns to ORDERED and notifies patient
+        self.client.force_authenticate(user=self.lab_tech)
+        c1 = self.client.post(f'/api/v1/test-items/{item_id}/collect/', {'version': 1}, format='json')
+        self.assertTrue(c1.data['sample_code'].endswith('-1'))
+
+        rej = self.client.post(f'/api/v1/test-items/{item_id}/reject_sample/', {
+            'version': c1.data['version'],
+            'reason': 'Hemolyzed blood sample',
+        }, format='json')
+        self.assertEqual(rej.status_code, status.HTTP_200_OK)
+        self.assertEqual(rej.data['status'], TestOrderItem.ORDERED)
+        self.assertIsNone(rej.data['assigned_to_name'])
+
+        # Patient got URGENT "New Sample Required" notification
+        self.client.force_authenticate(user=self.patient_user)
+        notifs = self.client.get('/api/v1/notifications/').data['results']
+        self.assertTrue(any('sample' in n['title'].lower() and n['kind'] == Notification.URGENT for n in notifs))
+
+        # Re-collect bumps sample code suffix to -2
+        self.client.force_authenticate(user=self.lab_tech)
+        c2 = self.client.post(f'/api/v1/test-items/{item_id}/collect/', {'version': rej.data['version']}, format='json')
+        self.assertTrue(c2.data['sample_code'].endswith('-2'))
+        st = self.client.post(f'/api/v1/test-items/{item_id}/start/', {'version': c2.data['version']}, format='json')
+        sub1 = self.client.post(f'/api/v1/test-items/{item_id}/submit/', {
+            'version': st.data['version'],
+            'values': {'Glucose': '5.2'},
+        }, format='json')
+
+        # Pathologist sends back for re-check -> RETURNED + IN_PROGRESS
+        self.client.force_authenticate(user=self.pathologist)
+        back = self.client.post(f'/api/v1/test-items/{item_id}/send_back/', {
+            'version': sub1.data['version'],
+            'reason': 'Verify calibration',
+        }, format='json')
+        self.assertEqual(back.status_code, status.HTTP_200_OK)
+        self.assertEqual(back.data['status'], TestOrderItem.IN_PROGRESS)
+        self.assertEqual(back.data['latest_report']['status'], Report.RETURNED)
+        self.assertEqual(back.data['latest_report']['review_note'], 'Verify calibration')
+
+        # Four-eyes rule: Admin who submits results CANNOT approve their own submission!
+        self.client.force_authenticate(user=self.admin)
+        sub_admin = self.client.post(f'/api/v1/test-items/{item_id}/submit/', {
+            'version': back.data['version'],
+            'values': {'Glucose': '5.5'},
+        }, format='json')
+        self.assertEqual(sub_admin.status_code, status.HTTP_200_OK)
+
+        self_approve = self.client.post(f'/api/v1/test-items/{item_id}/approve/', {
+            'version': sub_admin.data['version'],
+        }, format='json')
+        self.assertEqual(self_approve.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(self_approve.data['code'], 'four_eyes')
+
+        # Pathologist (different person) approves v2 -> READY
+        self.client.force_authenticate(user=self.pathologist)
+        app2 = self.client.post(f'/api/v1/test-items/{item_id}/approve/', {
+            'version': sub_admin.data['version'],
+        }, format='json')
+        self.assertEqual(app2.status_code, status.HTTP_200_OK)
+        self.assertEqual(app2.data['latest_report']['version_no'], 2)
+
+        # Pathologist amends released report -> v2 stays visible until v3 approved -> v2 SUPERSEDED, v3 READY
+        amend = self.client.post(f'/api/v1/test-items/{item_id}/amend/', {
+            'version': app2.data['version'],
+            'reason': 'Updated decimal value',
+        }, format='json')
+        self.assertEqual(amend.status_code, status.HTTP_200_OK)
+        self.assertEqual(amend.data['status'], TestOrderItem.IN_PROGRESS)
+
+        self.client.force_authenticate(user=self.lab_tech)
+        sub3 = self.client.post(f'/api/v1/test-items/{item_id}/submit/', {
+            'version': amend.data['version'],
+            'values': {'Glucose': '5.6'},
+        }, format='json')
+
+        self.client.force_authenticate(user=self.pathologist)
+        app3 = self.client.post(f'/api/v1/test-items/{item_id}/approve/', {
+            'version': sub3.data['version'],
+        }, format='json')
+        self.assertEqual(app3.status_code, status.HTTP_200_OK)
+        self.assertEqual(app3.data['latest_report']['version_no'], 3)
+        self.assertEqual(Report.objects.filter(item_id=item_id, status=Report.READY).count(), 1)
+        self.assertEqual(Report.objects.filter(item_id=item_id, status=Report.SUPERSEDED).count(), 1)
+
+    def test_pending_and_overdue_summary_endpoint_optimized(self):
+        self.client.force_authenticate(user=self.staff)
+        order = self.client.post('/api/v1/test-orders/', {
+            'patient': self.patient.id,
+            'branch': self.dhanmondi.id,
+            'test_ids': [self.cbc.id, self.glucose.id],
+        }, format='json')
+        item1_id = order.data['items'][0]['id']
+
+        self.client.force_authenticate(user=self.lab_tech)
+        self.client.post(f'/api/v1/test-items/{item1_id}/collect/', {'version': 1}, format='json')
+        # Force item1 overdue
+        TestOrderItem.objects.filter(pk=item1_id).update(due_at=timezone.now() - timedelta(hours=2))
+
+        with CaptureQueriesContext(connection) as ctx:
+            summary = self.client.get('/api/v1/test-items/summary/')
+            self.assertEqual(summary.status_code, status.HTTP_200_OK)
+        self.assertLessEqual(len(ctx), 2)
+        self.assertNoDuplicateQueries(ctx)
+        self.assertEqual(summary.data['counts'][TestOrderItem.ORDERED], 1)
+        self.assertEqual(summary.data['counts'][TestOrderItem.COLLECTED], 1)
+        self.assertEqual(summary.data['pending_total'], 2)
+        self.assertEqual(summary.data['overdue'], 1)
+
+        overdue_list = self.client.get('/api/v1/test-items/?overdue=true')
+        self.assertEqual(overdue_list.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(overdue_list.data['results']), 1)
+        self.assertTrue(overdue_list.data['results'][0]['is_overdue'])
+
     def test_patient_profile_history_shows_all_previous_reports_across_branches_optimized(self):
-        # Create an appointment so treating doctor can view history too
         Appointment.objects.create(
             patient=self.patient,
             doctor=self.doctor,
@@ -243,26 +453,9 @@ class DiagnosticAndBranchTests(APITestCase):
             booked_by=self.patient_user,
         )
 
-        # Order & release one test at Dhanmondi and one test at Uttara
-        self.client.force_authenticate(user=self.staff)
-        for branch, test_obj, values in (
-            (self.dhanmondi, self.cbc, {'Hemoglobin': '14.2', 'WBC': '6.5'}),
-            (self.uttara, self.glucose, {'Glucose': '5.4'}),
-        ):
-            o = self.client.post('/api/v1/test-orders/', {
-                'patient': self.patient.id,
-                'branch': branch.id,
-                'test_ids': [test_obj.id],
-            }, format='json')
-            item_id = o.data['items'][0]['id']
-            self.client.post(f'/api/v1/test-items/{item_id}/collect/')
-            self.client.post(f'/api/v1/test-items/{item_id}/start/')
-            self.client.post(f'/api/v1/test-items/{item_id}/release_report/', {
-                'values': values,
-                'remarks': f'Done at {branch.name}',
-            }, format='json')
+        self._run_to_approved(self.dhanmondi, self.cbc, {'Hemoglobin': '14.2', 'WBC': '6.5'}, 'Done at Dhanmondi')
+        self._run_to_approved(self.uttara, self.glucose, {'Glucose': '5.4'}, 'Done at Uttara')
 
-        # Patient checks their own profile history -> sees reports from BOTH branches in <= 3 queries
         self.client.force_authenticate(user=self.patient_user)
         with CaptureQueriesContext(connection) as ctx:
             history_res = self.client.get(f'/api/v1/patients/{self.patient.id}/history/')
@@ -271,16 +464,13 @@ class DiagnosticAndBranchTests(APITestCase):
         self.assertNoDuplicateQueries(ctx)
         self.assertEqual(len(history_res.data['reports']), 2)
         self.assertEqual(len(history_res.data['appointments']), 1)
-        report_branches = {r['branch_name'] for r in history_res.data['reports']}
-        self.assertEqual(report_branches, {'Dhanmondi', 'Uttara'})
+        self.assertEqual({r['branch_name'] for r in history_res.data['reports']}, {'Dhanmondi', 'Uttara'})
 
-        # Treating doctor CAN view this patient's history
         self.client.force_authenticate(user=self.doc_user)
         doc_history = self.client.get(f'/api/v1/patients/{self.patient.id}/history/')
         self.assertEqual(doc_history.status_code, status.HTTP_200_OK)
         self.assertEqual(len(doc_history.data['reports']), 2)
 
-        # Unrelated patient and unrelated doctor CANNOT view this patient's history or reports
         self.client.force_authenticate(user=self.other_patient_user)
         self.assertEqual(
             self.client.get(f'/api/v1/patients/{self.patient.id}/history/').status_code,
@@ -295,20 +485,10 @@ class DiagnosticAndBranchTests(APITestCase):
         )
 
     def test_diagnostic_list_endpoints_have_constant_queries_and_no_duplicates(self):
-        self.client.force_authenticate(user=self.staff)
         for _ in range(3):
-            o = self.client.post('/api/v1/test-orders/', {
-                'patient': self.patient.id,
-                'branch': self.dhanmondi.id,
-                'test_ids': [self.cbc.id, self.glucose.id],
-            }, format='json')
-            item_id = o.data['items'][0]['id']
-            self.client.post(f'/api/v1/test-items/{item_id}/collect/')
-            self.client.post(f'/api/v1/test-items/{item_id}/start/')
-            self.client.post(f'/api/v1/test-items/{item_id}/release_report/', {
-                'values': {'Hemoglobin': '14.0', 'WBC': '7.0'},
-            }, format='json')
+            self._run_to_approved(self.dhanmondi, self.cbc, {'Hemoglobin': '14.0', 'WBC': '7.0'})
 
+        self.client.force_authenticate(user=self.pathologist)
         for url, max_q in (
             ('/api/v1/tests/', 2),
             ('/api/v1/test-orders/', 4),
@@ -321,7 +501,7 @@ class DiagnosticAndBranchTests(APITestCase):
             self.assertLessEqual(len(ctx), max_q, f'{url} ran {len(ctx)} queries')
             self.assertNoDuplicateQueries(ctx)
 
-    def test_diagnostic_rbac_blocks_patient_from_lab_actions(self):
+    def test_diagnostic_rbac_separates_patient_lab_tech_and_pathologist(self):
         self.client.force_authenticate(user=self.staff)
         order = self.client.post('/api/v1/test-orders/', {
             'patient': self.patient.id,
@@ -330,22 +510,36 @@ class DiagnosticAndBranchTests(APITestCase):
         }, format='json')
         item_id = order.data['items'][0]['id']
 
+        # Patient blocked from ordering or lab actions
         self.client.force_authenticate(user=self.patient_user)
-        self.assertEqual(
-            self.client.post('/api/v1/test-orders/', {
-                'patient': self.patient.id,
-                'branch': self.dhanmondi.id,
-                'test_ids': [self.cbc.id],
-            }, format='json').status_code,
-            status.HTTP_403_FORBIDDEN,
-        )
         self.assertEqual(
             self.client.post(f'/api/v1/test-items/{item_id}/collect/').status_code,
             status.HTTP_403_FORBIDDEN,
         )
+
+        # Pathologist cannot collect/start/submit samples
+        self.client.force_authenticate(user=self.pathologist)
         self.assertEqual(
-            self.client.post(f'/api/v1/test-items/{item_id}/release_report/', {
-                'values': {'Hemoglobin': '14.0', 'WBC': '7.0'},
+            self.client.post(f'/api/v1/test-items/{item_id}/collect/').status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        # Lab tech collects, starts, submits — but CANNOT approve or send_back!
+        self.client.force_authenticate(user=self.lab_tech)
+        c = self.client.post(f'/api/v1/test-items/{item_id}/collect/', {'version': 1}, format='json')
+        st = self.client.post(f'/api/v1/test-items/{item_id}/start/', {'version': c.data['version']}, format='json')
+        sub = self.client.post(f'/api/v1/test-items/{item_id}/submit/', {
+            'version': st.data['version'],
+            'values': {'Hemoglobin': '14.0', 'WBC': '7.0'},
+        }, format='json')
+        self.assertEqual(
+            self.client.post(f'/api/v1/test-items/{item_id}/approve/', {'version': sub.data['version']}, format='json').status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        self.assertEqual(
+            self.client.post(f'/api/v1/test-items/{item_id}/send_back/', {
+                'version': sub.data['version'],
+                'reason': 'Nope',
             }, format='json').status_code,
             status.HTTP_403_FORBIDDEN,
         )

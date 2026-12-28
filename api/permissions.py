@@ -37,6 +37,26 @@ class IsDoctorOrStaff(BaseRolePermission):
     allowed_roles = ('DOCTOR', 'STAFF', 'ADMIN')
 
 
+class IsLabTech(BaseRolePermission):
+    allowed_roles = ('LAB_TECH', 'ADMIN')
+
+
+class IsPathologist(BaseRolePermission):
+    allowed_roles = ('PATHOLOGIST', 'ADMIN')
+
+
+class IsLabPersonnel(BaseRolePermission):
+    allowed_roles = ('LAB_TECH', 'PATHOLOGIST', 'STAFF', 'ADMIN')
+
+
+class IsFinance(BaseRolePermission):
+    allowed_roles = ('ACCOUNTANT', 'ADMIN')
+
+
+class IsFinanceOrStaff(BaseRolePermission):
+    allowed_roles = ('STAFF', 'ACCOUNTANT', 'ADMIN')
+
+
 class IsAdminOrReadOnly(permissions.BasePermission):
     def has_permission(self, request, view):
         if request.method in permissions.SAFE_METHODS:

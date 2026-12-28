@@ -121,11 +121,13 @@ class ScheduleViewSet(ModelViewSet):
     filterset_fields = ['doctor', 'weekday', 'is_active']
 
     def perform_create(self, serializer):
-        serializer.instance = ScheduleService.create_schedule(**serializer.validated_data)
+        serializer.instance = ScheduleService.create_schedule(
+            actor=self.request.user, **serializer.validated_data,
+        )
 
     def perform_update(self, serializer):
         serializer.instance = ScheduleService.update_schedule(
-            serializer.instance, **serializer.validated_data,
+            serializer.instance, actor=self.request.user, **serializer.validated_data,
         )
 
 

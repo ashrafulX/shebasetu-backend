@@ -54,6 +54,8 @@ INSTALLED_APPS = [
     'appointment',
     'notification',
     'diagnostic',
+    'audit',
+    'billing',
 ]
 
 INTERNAL_IPS = [
@@ -67,6 +69,7 @@ MIDDLEWARE = [
     'corsheaders.middleware.CorsMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'whitenoise.middleware.WhiteNoiseMiddleware',
+    'audit.middleware.RequestContextMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -187,6 +190,8 @@ DJOSER = {
         'current_user': 'users.serializers.UserSerializer',
     },
 }
+
+STAFF_MAX_DISCOUNT_PERCENT = 10
 
 SWAGGER_SETTINGS = {
     'SECURITY_DEFINITIONS': {

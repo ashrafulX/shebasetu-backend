@@ -9,11 +9,17 @@ class User(AbstractUser):
     PATIENT = 'PATIENT'
     DOCTOR = 'DOCTOR'
     STAFF = 'STAFF'
+    LAB_TECH = 'LAB_TECH'
+    PATHOLOGIST = 'PATHOLOGIST'
+    ACCOUNTANT = 'ACCOUNTANT'
     ADMIN = 'ADMIN'
     ROLE_CHOICES = [
         (PATIENT, 'Patient'),
         (DOCTOR, 'Doctor'),
         (STAFF, 'Staff'),
+        (LAB_TECH, 'Lab Technician'),
+        (PATHOLOGIST, 'Pathologist'),
+        (ACCOUNTANT, 'Accountant'),
         (ADMIN, 'Admin'),
     ]
 

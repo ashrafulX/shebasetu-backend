@@ -5,6 +5,7 @@ from django.http import Http404
 from django.utils import timezone
 
 from api.exceptions import BusinessRuleError, ConflictError
+from audit.services import AuditService
 from clinic.models import Doctor, DoctorLeave, DoctorSchedule
 from users.models import User
 
@@ -138,7 +139,7 @@ class ScheduleService:
 
     @staticmethod
     @transaction.atomic
-    def create_schedule(**data):
+    def create_schedule(actor=None, **data):
         doctor = lock_doctor(data['doctor'].pk)
         if data.get('is_active', True):
             ScheduleService._ensure_no_overlap(
@@ -150,11 +151,12 @@ class ScheduleService:
         except IntegrityError:
             raise ConflictError('Schedule could not be saved due to a conflict.', code='schedule_conflict')
         schedule.doctor = doctor
+        AuditService.record(actor, 'schedule.created', schedule, branch_id=doctor.branch_id)
         return schedule
 
     @staticmethod
     @transaction.atomic
-    def update_schedule(schedule, **data):
+    def update_schedule(schedule, actor=None, **data):
         doctor = lock_doctor(data.get('doctor', schedule.doctor).pk)
         weekday = data.get('weekday', schedule.weekday)
         start_time = data.get('start_time', schedule.start_time)
@@ -166,6 +168,7 @@ class ScheduleService:
                 doctor, weekday, start_time, end_time, exclude_id=schedule.pk,
             )
 
+        changes = AuditService.diff(schedule, data)
         for field, value in data.items():
             setattr(schedule, field, value)
         try:
@@ -174,6 +177,8 @@ class ScheduleService:
         except IntegrityError:
             raise ConflictError('Schedule could not be updated due to a conflict.', code='schedule_conflict')
         schedule.doctor = doctor
+        if changes:
+            AuditService.record(actor, 'schedule.updated', schedule, changes=changes, branch_id=doctor.branch_id)
         return schedule
 
     @staticmethod
@@ -271,6 +276,14 @@ class ScheduleService:
             NotificationService.notify_many(notifications)
 
         leave.doctor = doctor
+        AuditService.record(
+            actor,
+            'leave.emergency' if is_emergency else 'leave.created',
+            leave,
+            changes={'affected_appointments': len(affected)},
+            reason=reason,
+            branch_id=doctor.branch_id,
+        )
         return leave, len(affected)
 
     @staticmethod
@@ -323,4 +336,5 @@ class ScheduleService:
         leave.is_active = False
         leave.save(update_fields=['is_active'])
         leave.doctor = doctor
+        AuditService.record(actor, 'leave.cancelled', leave, branch_id=doctor.branch_id)
         return leave

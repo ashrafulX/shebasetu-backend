@@ -7,6 +7,7 @@ from django.utils import timezone
 
 from api.exceptions import BusinessRuleError, ConflictError
 from appointment.models import Appointment
+from audit.services import AuditService
 from clinic.models import DoctorSchedule
 from clinic.services import SlotService, lock_doctor
 from users.models import User
@@ -159,6 +160,7 @@ class AppointmentService:
                     patient=patient,
                     doctor=doctor,
                     clinic=doctor.clinic,
+                    branch=doctor.branch,
                     schedule=schedule,
                     date=target_date,
                     start_time=start_time,
@@ -173,6 +175,14 @@ class AppointmentService:
         appointment.doctor = doctor
         appointment.clinic = doctor.clinic
         appointment.schedule = schedule
+        AuditService.record(
+            actor,
+            'appointment.booked',
+            appointment,
+            changes={'serial': slot['serial'], 'date': str(target_date), 'start_time': str(start_time)},
+            reason=reason,
+            branch_id=doctor.branch_id,
+        )
         return appointment
 
     @staticmethod
@@ -196,7 +206,17 @@ class AppointmentService:
                     code='appointment_past',
                 )
 
-        return AppointmentService._move(appointment, Appointment.CANCELLED, cancel_reason=reason[:300])
+        before = appointment.status
+        updated = AppointmentService._move(appointment, Appointment.CANCELLED, cancel_reason=reason[:300])
+        AuditService.record(
+            actor,
+            'appointment.cancelled',
+            updated,
+            changes={'status': [before, Appointment.CANCELLED]},
+            reason=reason,
+            branch_id=updated.doctor.branch_id,
+        )
+        return updated
 
     @staticmethod
     @transaction.atomic
@@ -207,15 +227,24 @@ class AppointmentService:
                 f'This appointment is for {appointment.date:%d %b %Y}, not today.',
                 code='not_today',
             )
+        before = appointment.status
         is_late = appointment.status == Appointment.NO_SHOW
         now = timezone.now()
-        return AppointmentService._move(
+        updated = AppointmentService._move(
             appointment,
             Appointment.CHECKED_IN,
             checked_in_at=now,
             requeued_at=now if is_late else None,
             missed_calls=0,
         )
+        AuditService.record(
+            actor,
+            'appointment.checked_in',
+            updated,
+            changes={'status': [before, Appointment.CHECKED_IN]},
+            branch_id=updated.doctor.branch_id,
+        )
+        return updated
 
 
 class QueueService:
@@ -373,6 +402,13 @@ class QueueService:
                 'kind': Notification.INFO,
             })
         NotificationService.notify_many(notifications)
+        AuditService.record(
+            actor,
+            'appointment.called',
+            appointment,
+            changes={'serial': appointment.serial, 'status': [Appointment.CHECKED_IN, Appointment.IN_CONSULTATION]},
+            branch_id=schedule.doctor.branch_id,
+        )
         return appointment
 
     @staticmethod
@@ -381,11 +417,22 @@ class QueueService:
         appointment = AppointmentService._lock_for_update(appointment_id)
         if not actor.is_superuser and actor.role == User.DOCTOR and appointment.doctor.user_id != actor.id:
             raise Http404('Appointment not found.')
-        return AppointmentService._move(
+        before = appointment.status
+        updated = AppointmentService._move(
             appointment,
             Appointment.COMPLETED,
             completed_at=timezone.now(),
         )
+        from billing.services import BillingService
+        BillingService.bill_appointment(updated)
+        AuditService.record(
+            actor,
+            'appointment.completed',
+            updated,
+            changes={'status': [before, Appointment.COMPLETED]},
+            branch_id=updated.doctor.branch_id,
+        )
+        return updated
 
     @staticmethod
     @transaction.atomic
@@ -398,15 +445,33 @@ class QueueService:
 
         missed = appointment.missed_calls + 1
         if missed >= MAX_MISSED_CALLS:
-            return AppointmentService._move(
+            updated = AppointmentService._move(
                 appointment,
                 Appointment.NO_SHOW,
                 missed_calls=missed,
             )
-        return AppointmentService._move(
+            AuditService.record(
+                actor,
+                'appointment.no_show',
+                updated,
+                changes={'missed_calls': missed},
+                reason='Missed three calls',
+                branch_id=updated.doctor.branch_id,
+            )
+            return updated
+        updated = AppointmentService._move(
             appointment,
             Appointment.CHECKED_IN,
             missed_calls=missed,
             requeued_at=timezone.now(),
             called_at=None,
         )
+        AuditService.record(
+            actor,
+            'appointment.skipped',
+            updated,
+            changes={'missed_calls': missed},
+            reason='Absent when called',
+            branch_id=updated.doctor.branch_id,
+        )
+        return updated

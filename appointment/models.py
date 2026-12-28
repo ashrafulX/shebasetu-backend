@@ -55,6 +55,13 @@ class Appointment(models.Model):
         on_delete=models.PROTECT,
         related_name='appointments',
     )
+    branch = models.ForeignKey(
+        'clinic.Branch',
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='appointments',
+    )
     schedule = models.ForeignKey(
         DoctorSchedule,
         on_delete=models.PROTECT,

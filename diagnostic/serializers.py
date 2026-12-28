@@ -1,7 +1,8 @@
+from django.utils import timezone
 from rest_framework import serializers
 
 from clinic.models import Branch
-from diagnostic.models import Report, Test, TestOrder, TestOrderItem
+from diagnostic.models import Report, SampleLog, Test, TestOrder, TestOrderItem
 from patient.models import Patient
 
 
@@ -24,7 +25,7 @@ class ReportHistorySerializer(serializers.ModelSerializer):
         model = Report
         fields = [
             'id', 'test_name', 'branch_name', 'version_no', 'status',
-            'results', 'remarks', 'abnormal_count', 'released_at',
+            'results', 'remarks', 'abnormal_count', 'approved_at', 'released_at',
         ]
 
     def get_abnormal_count(self, report):
@@ -38,12 +39,22 @@ class ReportSerializer(ReportHistorySerializer):
     sample_type = serializers.CharField(source='item.test.sample_type', read_only=True)
     collected_at = serializers.DateTimeField(source='item.collected_at', read_only=True)
     prepared_by_name = serializers.CharField(source='prepared_by.get_full_name', read_only=True)
+    reviewed_by_name = serializers.CharField(source='reviewed_by.get_full_name', default=None, read_only=True)
 
     class Meta(ReportHistorySerializer.Meta):
         fields = ReportHistorySerializer.Meta.fields + [
             'patient_name', 'patient_mrn', 'sample_code', 'sample_type',
-            'collected_at', 'prepared_by_name', 'first_viewed_at',
+            'collected_at', 'prepared_by_name', 'reviewed_by_name',
+            'review_note', 'first_viewed_at',
         ]
+
+
+class SampleLogSerializer(serializers.ModelSerializer):
+    actor_name = serializers.CharField(source='actor.get_full_name', read_only=True)
+
+    class Meta:
+        model = SampleLog
+        fields = ['id', 'from_status', 'to_status', 'actor_name', 'note', 'created_at']
 
 
 class LabItemSerializer(serializers.ModelSerializer):
@@ -53,6 +64,8 @@ class LabItemSerializer(serializers.ModelSerializer):
     patient_mrn = serializers.CharField(source='order.patient.mrn', read_only=True)
     branch_name = serializers.CharField(source='order.branch.name', read_only=True)
     status_label = serializers.CharField(source='get_status_display', read_only=True)
+    assigned_to_name = serializers.CharField(source='assigned_to.get_full_name', default=None, read_only=True)
+    is_overdue = serializers.SerializerMethodField()
     latest_report = serializers.SerializerMethodField()
 
     class Meta:
@@ -61,9 +74,17 @@ class LabItemSerializer(serializers.ModelSerializer):
             'id', 'order_id', 'test', 'test_name', 'price',
             'patient_name', 'patient_mrn', 'branch_name',
             'status', 'status_label', 'sample_code',
-            'collected_at', 'due_at', 'delivered_at', 'note',
-            'version', 'latest_report',
+            'collected_at', 'due_at', 'delivered_at',
+            'assigned_to', 'assigned_to_name', 'is_overdue',
+            'note', 'version', 'latest_report',
         ]
+
+    def get_is_overdue(self, item):
+        return bool(
+            item.due_at
+            and item.status in TestOrderItem.OVERDUE_STATUSES
+            and item.due_at < timezone.now()
+        )
 
     def get_latest_report(self, item):
         reports = list(item.reports.all())
@@ -76,6 +97,10 @@ class LabItemSerializer(serializers.ModelSerializer):
             'status': report.status,
             'results': report.results,
             'remarks': report.remarks,
+            'review_note': report.review_note,
+            'prepared_by_name': report.prepared_by.get_full_name(),
+            'reviewed_by_name': report.reviewed_by.get_full_name() if report.reviewed_by else None,
+            'approved_at': report.approved_at,
             'released_at': report.released_at,
         }
 
@@ -87,7 +112,10 @@ class TestOrderItemBriefSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = TestOrderItem
-        fields = ['id', 'test', 'test_name', 'price', 'status', 'status_label', 'sample_code', 'due_at', 'report_id']
+        fields = [
+            'id', 'test', 'test_name', 'price', 'status',
+            'status_label', 'sample_code', 'due_at', 'version', 'report_id',
+        ]
 
     def get_report_id(self, item):
         live = next((r for r in item.reports.all() if r.status == Report.READY), None)
@@ -116,10 +144,18 @@ class CreateTestOrderSerializer(serializers.Serializer):
     test_ids = serializers.ListField(child=serializers.IntegerField(), min_length=1, max_length=30)
 
 
-class ReleaseReportSerializer(serializers.Serializer):
+class VersionSerializer(serializers.Serializer):
+    version = serializers.IntegerField(required=False, allow_null=True, default=None)
+
+
+class VersionReasonSerializer(VersionSerializer):
+    reason = serializers.CharField(max_length=300)
+
+
+class SubmitResultsSerializer(VersionSerializer):
     values = serializers.DictField(child=serializers.CharField(max_length=100, allow_blank=True))
     remarks = serializers.CharField(max_length=2000, required=False, allow_blank=True, default='')
 
 
-class CancelTestItemSerializer(serializers.Serializer):
+class CancelTestItemSerializer(VersionSerializer):
     reason = serializers.CharField(max_length=300, required=False, allow_blank=True, default='')

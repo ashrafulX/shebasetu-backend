@@ -21,10 +21,10 @@ class BranchAdmin(admin.ModelAdmin):
 
 @admin.register(Doctor)
 class DoctorAdmin(admin.ModelAdmin):
-    list_display = ('name', 'clinic', 'specialty', 'consultation_fee', 'is_active')
+    list_display = ('name', 'clinic', 'branch', 'specialty', 'consultation_fee', 'is_active')
     search_fields = ('user__first_name', 'user__last_name', 'user__email', 'specialty')
-    list_filter = ('clinic', 'specialty', 'is_active')
-    list_select_related = ('user', 'clinic')
+    list_filter = ('clinic', 'branch', 'specialty', 'is_active')
+    list_select_related = ('user', 'clinic', 'branch')
 
     def formfield_for_foreignkey(self, db_field, request, **kwargs):
         if db_field.name == 'user':

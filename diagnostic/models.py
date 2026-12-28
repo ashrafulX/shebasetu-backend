@@ -3,7 +3,7 @@ from uuid import uuid4
 from django.conf import settings
 from django.core.validators import MinValueValidator
 from django.db import models
-from django.db.models import Q
+from django.db.models import F, Q
 
 # Create your models here.
 
@@ -73,6 +73,7 @@ class TestOrderItem(models.Model):
     ORDERED = 'ORDERED'
     COLLECTED = 'COLLECTED'
     IN_PROGRESS = 'IN_PROGRESS'
+    IN_REVIEW = 'IN_REVIEW'
     READY = 'READY'
     DELIVERED = 'DELIVERED'
     CANCELLED = 'CANCELLED'
@@ -80,6 +81,7 @@ class TestOrderItem(models.Model):
         (ORDERED, 'Waiting for sample'),
         (COLLECTED, 'Sample collected'),
         (IN_PROGRESS, 'In lab'),
+        (IN_REVIEW, 'Waiting for approval'),
         (READY, 'Report ready for collection'),
         (DELIVERED, 'Delivered'),
         (CANCELLED, 'Cancelled'),
@@ -87,11 +89,14 @@ class TestOrderItem(models.Model):
     TRANSITIONS = {
         ORDERED: {COLLECTED, CANCELLED},
         COLLECTED: {IN_PROGRESS, ORDERED},
-        IN_PROGRESS: {READY, ORDERED},
+        IN_PROGRESS: {IN_REVIEW, ORDERED},
+        IN_REVIEW: {READY, IN_PROGRESS},
         READY: {DELIVERED, IN_PROGRESS},
         DELIVERED: set(),
         CANCELLED: set(),
     }
+    PENDING_STATUSES = (ORDERED, COLLECTED, IN_PROGRESS, IN_REVIEW)
+    OVERDUE_STATUSES = (COLLECTED, IN_PROGRESS, IN_REVIEW)
 
     order = models.ForeignKey(
         TestOrder,
@@ -109,12 +114,22 @@ class TestOrderItem(models.Model):
     collected_at = models.DateTimeField(null=True, blank=True)
     due_at = models.DateTimeField(null=True, blank=True)
     delivered_at = models.DateTimeField(null=True, blank=True)
+    assigned_to = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='assigned_lab_items',
+    )
     note = models.CharField(max_length=300, blank=True)
     version = models.PositiveIntegerField(default=1)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         ordering = ['id']
+        indexes = [
+            models.Index(fields=['status', 'due_at']),
+        ]
         constraints = [
             models.UniqueConstraint(fields=['order', 'test'], name='test_once_per_order'),
         ]
@@ -123,11 +138,41 @@ class TestOrderItem(models.Model):
         return f'{self.test.name} for {self.order.patient}'
 
 
+class SampleLog(models.Model):
+    item = models.ForeignKey(
+        TestOrderItem,
+        on_delete=models.CASCADE,
+        related_name='logs',
+    )
+    from_status = models.CharField(max_length=20, blank=True)
+    to_status = models.CharField(max_length=20)
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name='+',
+    )
+    note = models.CharField(max_length=300, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['created_at', 'id']
+        indexes = [
+            models.Index(fields=['item', 'created_at']),
+        ]
+
+    def __str__(self):
+        return f'{self.item_id}: {self.from_status} -> {self.to_status}'
+
+
 class Report(models.Model):
+    SUBMITTED = 'SUBMITTED'
+    RETURNED = 'RETURNED'
     READY = 'READY'
     SUPERSEDED = 'SUPERSEDED'
     STATUS_CHOICES = [
-        (READY, 'Ready'),
+        (SUBMITTED, 'Submitted for review'),
+        (RETURNED, 'Returned for revision'),
+        (READY, 'Approved and ready'),
         (SUPERSEDED, 'Superseded'),
     ]
 
@@ -138,7 +183,7 @@ class Report(models.Model):
         related_name='reports',
     )
     version_no = models.PositiveSmallIntegerField(default=1)
-    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=READY)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=SUBMITTED)
     results = models.JSONField()
     remarks = models.TextField(blank=True)
     prepared_by = models.ForeignKey(
@@ -146,6 +191,15 @@ class Report(models.Model):
         on_delete=models.PROTECT,
         related_name='+',
     )
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='+',
+    )
+    review_note = models.CharField(max_length=300, blank=True)
+    approved_at = models.DateTimeField(null=True, blank=True)
     released_at = models.DateTimeField(auto_now_add=True)
     first_viewed_at = models.DateTimeField(null=True, blank=True)
 
@@ -157,6 +211,10 @@ class Report(models.Model):
                 fields=['item'],
                 condition=Q(status='READY'),
                 name='one_live_report_per_item',
+            ),
+            models.CheckConstraint(
+                condition=Q(reviewed_by__isnull=True) | ~Q(reviewed_by=F('prepared_by')),
+                name='report_reviewed_by_someone_else',
             ),
         ]
 

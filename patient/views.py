@@ -39,7 +39,9 @@ class PatientViewSet(ModelViewSet):
         serializer.instance = PatientService.register(self.request.user, **serializer.validated_data)
 
     def perform_update(self, serializer):
-        serializer.instance = PatientService.update(serializer.instance, **serializer.validated_data)
+        serializer.instance = PatientService.update(
+            self.request.user, serializer.instance, **serializer.validated_data,
+        )
 
     @action(detail=True, methods=['get'])
     def history(self, request, pk=None):
