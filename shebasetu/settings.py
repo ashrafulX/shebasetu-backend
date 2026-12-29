@@ -179,6 +179,8 @@ REST_FRAMEWORK = {
         'rest_framework.throttling.AnonRateThrottle',
         'rest_framework.throttling.UserRateThrottle',
     ),
+    # How many of our own reverse proxies sit in front of the app (0 = none).
+    'NUM_PROXIES': config('NUM_PROXIES', default=0, cast=int),
     'DEFAULT_THROTTLE_RATES': {
         'anon': config('THROTTLE_ANON', default='120/min'),
         'user': config('THROTTLE_USER', default='600/min'),
@@ -193,6 +195,8 @@ SIMPLE_JWT = {
     'REFRESH_TOKEN_LIFETIME': timedelta(days=7),
     'ROTATE_REFRESH_TOKENS': True,
     'BLACKLIST_AFTER_ROTATION': True,
+    # Tokens issued before a password change stop working.
+    'CHECK_REVOKE_TOKEN': True,
 }
 
 DJOSER = {

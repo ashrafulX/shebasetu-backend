@@ -92,7 +92,7 @@ class TestOrderItem(models.Model):
         IN_PROGRESS: {IN_REVIEW, ORDERED},
         IN_REVIEW: {READY, IN_PROGRESS},
         READY: {DELIVERED, IN_PROGRESS},
-        DELIVERED: set(),
+        DELIVERED: {IN_PROGRESS},
         CANCELLED: set(),
     }
     PENDING_STATUSES = (ORDERED, COLLECTED, IN_PROGRESS, IN_REVIEW)

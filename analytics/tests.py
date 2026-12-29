@@ -283,14 +283,14 @@ class ManagementAnalyticsTests(APITestCase):
         duplicates = [sql for sql in set(sql_list) if sql_list.count(sql) > 1]
         self.assertEqual(duplicates, [], f'Duplicate SQL queries detected: {duplicates}')
 
-    def test_only_superuser_management_can_access_analytics_reports(self):
+    def test_only_management_can_access_analytics_reports(self):
         endpoints = [
-            '/api/v1/analytics/',
-            '/api/v1/analytics/daily-operations/',
-            '/api/v1/analytics/patient-activity/',
-            '/api/v1/analytics/doctor-availability/',
-            '/api/v1/analytics/diagnostic-performance/',
-            '/api/v1/analytics/branch-performance/',
+            '/api/analytics/',
+            '/api/analytics/daily-operations/',
+            '/api/analytics/patient-activity/',
+            '/api/analytics/doctor-availability/',
+            '/api/analytics/diagnostic-performance/',
+            '/api/analytics/branch-performance/',
         ]
 
         for url in endpoints:
@@ -303,7 +303,6 @@ class ManagementAnalyticsTests(APITestCase):
             self.lab_tech,
             self.pathologist,
             self.accountant,
-            self.non_super_admin,
         ):
             self.client.force_authenticate(user=user)
             for url in endpoints:
@@ -313,9 +312,10 @@ class ManagementAnalyticsTests(APITestCase):
                     f'{user.role} should not access {url}',
                 )
 
-        self.client.force_authenticate(user=self.superuser)
-        for url in endpoints:
-            self.assertEqual(self.client.get(url).status_code, status.HTTP_200_OK)
+        for user in (self.superuser, self.non_super_admin):
+            self.client.force_authenticate(user=user)
+            for url in endpoints:
+                self.assertEqual(self.client.get(url).status_code, status.HTTP_200_OK)
 
     def test_overview_reports_daily_ops_patients_doctors_diagnostics_and_branches(self):
         self._seed_operational_data()
@@ -323,7 +323,7 @@ class ManagementAnalyticsTests(APITestCase):
         start = (self.today - timedelta(days=6)).isoformat()
         end = self.today.isoformat()
 
-        res = self.client.get('/api/v1/analytics/', {'start': start, 'end': end})
+        res = self.client.get('/api/analytics/', {'start': start, 'end': end})
         self.assertEqual(res.status_code, status.HTTP_200_OK)
         data = res.data
 
@@ -344,7 +344,7 @@ class ManagementAnalyticsTests(APITestCase):
         self.assertEqual(patients['new_registrations'], 1)
         self.assertEqual(patients['active_patients'], 2)
         self.assertEqual(patients['returning_patients'], 1)
-        self.assertEqual(patients['total_visits'], 3)
+        self.assertEqual(patients['total_visits'], 1)  # the no-show and the cancellation are not visits
         self.assertEqual(patients['total_test_orders'], 1)
 
         # 3. Doctor availability
@@ -413,7 +413,7 @@ class ManagementAnalyticsTests(APITestCase):
         self.client.force_authenticate(user=self.superuser)
 
         # Filter to Uttara branch only
-        res = self.client.get('/api/v1/analytics/', {'branch': self.uttara.id})
+        res = self.client.get('/api/analytics/', {'branch': self.uttara.id})
         self.assertEqual(res.status_code, status.HTTP_200_OK)
         self.assertEqual(res.data['operations']['total_appointments'], 0)
         self.assertEqual(res.data['diagnostics']['items_ordered'], 2)
@@ -422,21 +422,21 @@ class ManagementAnalyticsTests(APITestCase):
 
         # Validation errors: start > end, range > 366 days, non-existent branch
         self.assertEqual(
-            self.client.get('/api/v1/analytics/', {
+            self.client.get('/api/analytics/', {
                 'start': self.today.isoformat(),
                 'end': (self.today - timedelta(days=1)).isoformat(),
             }).status_code,
             status.HTTP_400_BAD_REQUEST,
         )
         self.assertEqual(
-            self.client.get('/api/v1/analytics/', {
+            self.client.get('/api/analytics/', {
                 'start': (self.today - timedelta(days=400)).isoformat(),
                 'end': self.today.isoformat(),
             }).status_code,
             status.HTTP_400_BAD_REQUEST,
         )
         self.assertEqual(
-            self.client.get('/api/v1/analytics/', {'branch': 999999}).status_code,
+            self.client.get('/api/analytics/', {'branch': 999999}).status_code,
             status.HTTP_400_BAD_REQUEST,
         )
 
@@ -445,17 +445,17 @@ class ManagementAnalyticsTests(APITestCase):
         self.client.force_authenticate(user=self.superuser)
 
         with CaptureQueriesContext(connection) as ctx:
-            res = self.client.get('/api/v1/analytics/')
+            res = self.client.get('/api/analytics/')
             self.assertEqual(res.status_code, status.HTTP_200_OK)
         self.assertNoDuplicateQueries(ctx)
         self.assertLessEqual(len(ctx), 20)
 
         focused = [
-            ('/api/v1/analytics/daily-operations/', 6, 'operations'),
-            ('/api/v1/analytics/patient-activity/', 5, 'patients'),
-            ('/api/v1/analytics/doctor-availability/', 6, 'doctors'),
-            ('/api/v1/analytics/diagnostic-performance/', 5, 'diagnostics'),
-            ('/api/v1/analytics/branch-performance/', 12, 'branches'),
+            ('/api/analytics/daily-operations/', 6, 'operations'),
+            ('/api/analytics/patient-activity/', 5, 'patients'),
+            ('/api/analytics/doctor-availability/', 6, 'doctors'),
+            ('/api/analytics/diagnostic-performance/', 5, 'diagnostics'),
+            ('/api/analytics/branch-performance/', 12, 'branches'),
         ]
         for url, max_queries, key in focused:
             with CaptureQueriesContext(connection) as ctx:
@@ -464,3 +464,75 @@ class ManagementAnalyticsTests(APITestCase):
                 self.assertIn(key, r.data)
             self.assertNoDuplicateQueries(ctx)
             self.assertLessEqual(len(ctx), max_queries, f'{url} ran {len(ctx)} queries')
+
+    def _overview(self, **params):
+        self.client.force_authenticate(user=self.superuser)
+        return self.client.get('/api/analytics/', params).data
+
+    def test_available_today_means_the_doctor_really_sits_today(self):
+        summary = self._overview()['doctors']['summary']
+        self.assertEqual((summary['available_today'], summary['on_leave_today'], summary['no_session_today']), (2, 0, 0))
+
+        self.sched_a.weekday = (self.today.weekday() + 1) % 7
+        self.sched_a.save()
+        # Leave for one of the four slots: still available for the rest of the session.
+        leave = DoctorLeave.objects.create(
+            doctor=self.doc_b, start_date=self.today, end_date=self.today, start_time=time(16, 0),
+            end_time=time(16, 30), reason='Meeting', created_by=self.doc_b_user,
+        )
+        summary = self._overview()['doctors']['summary']
+        self.assertEqual((summary['available_today'], summary['on_leave_today'], summary['no_session_today']), (1, 0, 1))
+        DoctorLeave.objects.filter(pk=leave.pk).update(end_time=time(18, 0))
+        summary = self._overview()['doctors']['summary']
+        self.assertEqual((summary['available_today'], summary['on_leave_today'], summary['no_session_today']), (0, 1, 1))
+
+    def test_departed_doctor_closed_branch_and_unassigned_work_stay_in_the_report(self):
+        self._seed_operational_data()
+        walk_in = Appointment.objects.create(
+            patient=self.new_patient, doctor=self.doc_a, clinic=self.clinic, branch=None, schedule=self.sched_a,
+            date=self.today, start_time=time(17, 30), serial=4, status=Appointment.COMPLETED,
+        )
+        Doctor.objects.filter(pk=self.doc_a.pk).update(is_active=False, branch=None)
+        self.doc_a.refresh_from_db()
+        walk_in.doctor = self.doc_a
+        BillingService.bill_appointment(walk_in)
+        Branch.objects.filter(pk=self.dhanmondi.pk).update(is_active=False)
+
+        data = self._overview()
+        doctor = next(d for d in data['doctors']['items'] if d['id'] == self.doc_a.id)
+        self.assertEqual((doctor['is_active'], doctor['completed'], doctor['utilisation_percent']), (False, 2, 100.0))
+        self.assertEqual(data['doctors']['summary']['total_active'], 1)
+        self.assertEqual({b['name'] for b in data['branches']}, {'Dhanmondi', 'Uttara', 'Unassigned'})
+        for total, column in (('billed_total', 'billed_total'), ('net_revenue', 'net_revenue')):
+            self.assertEqual(
+                sum(Decimal(b[column]) for b in data['branches']), Decimal(data['finance']['totals'][total]),
+            )
+        self.assertEqual(sum(b['appointments_total'] for b in data['branches']), data['operations']['total_appointments'])
+        self.assertEqual([b['name'] for b in self._overview(branch=self.uttara.id)['branches']], ['Uttara'])
+
+    def test_returned_report_is_not_counted_as_an_amendment(self):
+        self._seed_operational_data()
+        live = Report.objects.get()
+        # v1 sent back, v2 approved: one release, no amendment.
+        Report.objects.filter(pk=live.pk).update(version_no=2)
+        common = {'item': live.item, 'results': [], 'prepared_by': self.lab_tech, 'reviewed_by': self.pathologist}
+        Report.objects.create(version_no=1, status=Report.RETURNED, **common)
+        diag = self._overview()['diagnostics']
+        self.assertEqual((diag['reports_released'], diag['amended_reports'], diag['returned_reports']), (1, 0, 1))
+
+        # v3 corrects the released v2 much later: turnaround and on-time rate keep describing the first release.
+        Report.objects.filter(pk=live.pk).update(status=Report.SUPERSEDED)
+        Report.objects.create(version_no=3, status=Report.READY, approved_at=self.now + timedelta(minutes=1), **common)
+        data = self._overview(end=(self.today + timedelta(days=1)).isoformat())
+        diag = data['diagnostics']
+        self.assertEqual((diag['reports_released'], diag['amended_reports']), (1, 1))
+        self.assertEqual((diag['average_turnaround_hours'], diag['on_time_rate_percent']), (2.0, 100.0))
+        self.assertEqual(sum(b['reports_released'] for b in data['branches']), 1)
+
+    def test_daily_tests_add_up_to_the_period_total(self):
+        self._seed_operational_data()
+        TestOrderItem.objects.filter(test=self.lipid).update(status=TestOrderItem.CANCELLED)
+        data = self._overview()
+        self.assertEqual(sum(d['tests_ordered'] for d in data['operations']['daily']), 2)
+        self.assertEqual(data['diagnostics']['items_ordered'], 2)
+        self.assertEqual(data['diagnostics']['items_cancelled'], 1)

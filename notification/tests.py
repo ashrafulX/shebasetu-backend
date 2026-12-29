@@ -148,7 +148,7 @@ class DoctorUnavailabilityAndNotificationTests(APITestCase):
     def test_doctor_marking_unavailable_notifies_all_affected_patients_and_blocks_slots(self):
         self.client.force_authenticate(user=self.doc_a_user)
         with CaptureQueriesContext(connection) as ctx:
-            res = self.client.post('/api/v1/leaves/', {
+            res = self.client.post('/api/leaves/', {
                 'start_date': self.target_monday.isoformat(),
                 'end_date': self.target_monday.isoformat(),
                 'reason': 'Emergency conference',
@@ -171,7 +171,7 @@ class DoctorUnavailabilityAndNotificationTests(APITestCase):
         for user, _ in self.patient_users:
             self.client.force_authenticate(user=user)
             with CaptureQueriesContext(connection) as ctx:
-                notif_res = self.client.get('/api/v1/notifications/')
+                notif_res = self.client.get('/api/notifications/')
                 self.assertEqual(notif_res.status_code, status.HTTP_200_OK)
             self.assertLessEqual(len(ctx), 2)
             self.assertNoDuplicateQueries(ctx)
@@ -184,16 +184,16 @@ class DoctorUnavailabilityAndNotificationTests(APITestCase):
 
         # Unrelated patient of Doctor B gets NO notification
         self.client.force_authenticate(user=self.other_user)
-        other_notifs = self.client.get('/api/v1/notifications/')
+        other_notifs = self.client.get('/api/notifications/')
         self.assertEqual(len(other_notifs.data['results']), 0)
 
         # Slots for Doctor A show doctor_away and booking returns 409 doctor_unavailable
         slots_res = self.client.get(
-            f'/api/v1/doctors/{self.doc_a.id}/slots/?date={self.target_monday.isoformat()}'
+            f'/api/doctors/{self.doc_a.id}/slots/?date={self.target_monday.isoformat()}'
         )
         self.assertEqual(slots_res.data[0]['slots'][0]['status'], 'doctor_away')
 
-        book_res = self.client.post('/api/v1/appointments/', {
+        book_res = self.client.post('/api/appointments/', {
             'schedule': self.sched_a.id,
             'date': self.target_monday.isoformat(),
             'start_time': '16:00:00',
@@ -203,18 +203,18 @@ class DoctorUnavailabilityAndNotificationTests(APITestCase):
 
         # Doctor cancels leave -> slots reopen as available
         self.client.force_authenticate(user=self.doc_a_user)
-        cancel_res = self.client.post(f'/api/v1/leaves/{leave_id}/cancel/')
+        cancel_res = self.client.post(f'/api/leaves/{leave_id}/cancel/')
         self.assertEqual(cancel_res.status_code, status.HTTP_200_OK)
         self.assertFalse(cancel_res.data['is_active'])
 
         slots_reopened = self.client.get(
-            f'/api/v1/doctors/{self.doc_a.id}/slots/?date={self.target_monday.isoformat()}'
+            f'/api/doctors/{self.doc_a.id}/slots/?date={self.target_monday.isoformat()}'
         )
         self.assertEqual(slots_reopened.data[0]['slots'][0]['status'], 'available')
 
     def test_patient_can_check_unread_count_and_mark_notifications_read(self):
         self.client.force_authenticate(user=self.doc_a_user)
-        self.client.post('/api/v1/leaves/', {
+        self.client.post('/api/leaves/', {
             'start_date': self.target_monday.isoformat(),
             'end_date': self.target_monday.isoformat(),
             'reason': 'Sick leave',
@@ -222,22 +222,22 @@ class DoctorUnavailabilityAndNotificationTests(APITestCase):
 
         user, _ = self.patient_users[0]
         self.client.force_authenticate(user=user)
-        unread = self.client.get('/api/v1/notifications/unread_count/')
+        unread = self.client.get('/api/notifications/unread_count/')
         self.assertEqual(unread.status_code, status.HTTP_200_OK)
         self.assertEqual(unread.data['unread'], 1)
 
-        notif_id = self.client.get('/api/v1/notifications/').data['results'][0]['id']
-        read_res = self.client.post(f'/api/v1/notifications/{notif_id}/read/')
+        notif_id = self.client.get('/api/notifications/').data['results'][0]['id']
+        read_res = self.client.post(f'/api/notifications/{notif_id}/read/')
         self.assertEqual(read_res.status_code, status.HTTP_200_OK)
         self.assertIsNotNone(read_res.data['read_at'])
 
-        unread_after = self.client.get('/api/v1/notifications/unread_count/')
+        unread_after = self.client.get('/api/notifications/unread_count/')
         self.assertEqual(unread_after.data['unread'], 0)
 
     def test_leave_rbac_blocks_patients_staff_and_other_doctors(self):
         for user in (self.patient_users[0][0], self.staff):
             self.client.force_authenticate(user=user)
-            res = self.client.post('/api/v1/leaves/', {
+            res = self.client.post('/api/leaves/', {
                 'start_date': self.target_monday.isoformat(),
                 'end_date': self.target_monday.isoformat(),
                 'reason': 'Unauthorized',
@@ -246,7 +246,7 @@ class DoctorUnavailabilityAndNotificationTests(APITestCase):
 
         # Doctor A creates a leave; Doctor B cannot cancel Doctor A's leave
         self.client.force_authenticate(user=self.doc_a_user)
-        created = self.client.post('/api/v1/leaves/', {
+        created = self.client.post('/api/leaves/', {
             'start_date': self.target_monday.isoformat(),
             'end_date': self.target_monday.isoformat(),
             'reason': 'Travel',
@@ -254,7 +254,7 @@ class DoctorUnavailabilityAndNotificationTests(APITestCase):
         leave_id = created.data['id']
 
         self.client.force_authenticate(user=self.doc_b_user)
-        res_other = self.client.post(f'/api/v1/leaves/{leave_id}/cancel/')
+        res_other = self.client.post(f'/api/leaves/{leave_id}/cancel/')
         self.assertEqual(res_other.status_code, status.HTTP_404_NOT_FOUND)
 
     def test_tomorrow_leave_notifies_all_booked_patients_for_tomorrow(self):
@@ -283,7 +283,7 @@ class DoctorUnavailabilityAndNotificationTests(APITestCase):
 
         self.client.force_authenticate(user=self.doc_a_user)
         with CaptureQueriesContext(connection) as ctx:
-            res = self.client.post('/api/v1/leaves/', {
+            res = self.client.post('/api/leaves/', {
                 'start_date': tomorrow.isoformat(),
                 'end_date': tomorrow.isoformat(),
                 'reason': 'Will not be in Dhaka tomorrow',
@@ -299,7 +299,7 @@ class DoctorUnavailabilityAndNotificationTests(APITestCase):
 
         for user, _ in self.patient_users:
             self.client.force_authenticate(user=user)
-            notifs = self.client.get('/api/v1/notifications/').data['results']
+            notifs = self.client.get('/api/notifications/').data['results']
             self.assertEqual(len(notifs), 1)
             self.assertIn('Will not be in Dhaka tomorrow', notifs[0]['body'])
 
@@ -381,7 +381,7 @@ class DoctorUnavailabilityAndNotificationTests(APITestCase):
         # Doctor declares immediate emergency leave from login panel
         self.client.force_authenticate(user=self.doc_a_user)
         with CaptureQueriesContext(connection) as ctx:
-            res = self.client.post('/api/v1/leaves/emergency/', {
+            res = self.client.post('/api/leaves/emergency/', {
                 'reason': 'Sudden surgical emergency',
             })
             self.assertEqual(res.status_code, status.HTTP_201_CREATED)
@@ -393,7 +393,7 @@ class DoctorUnavailabilityAndNotificationTests(APITestCase):
         appt_completed.refresh_from_db()
         self.assertEqual(appt_completed.status, Appointment.COMPLETED)
         self.client.force_authenticate(user=u_done)
-        self.assertEqual(len(self.client.get('/api/v1/notifications/').data['results']), 0)
+        self.assertEqual(len(self.client.get('/api/notifications/').data['results']), 0)
 
         # Waiting, in-consultation, and upcoming patients all displaced and notified
         for appt, (user, _) in zip(
@@ -403,7 +403,7 @@ class DoctorUnavailabilityAndNotificationTests(APITestCase):
             appt.refresh_from_db()
             self.assertEqual(appt.status, Appointment.NEEDS_RESCHEDULE)
             self.client.force_authenticate(user=user)
-            notifs = self.client.get('/api/v1/notifications/').data['results']
+            notifs = self.client.get('/api/notifications/').data['results']
             self.assertEqual(len(notifs), 1)
             self.assertIn('Emergency', notifs[0]['title'])
             self.assertIn('sorry', notifs[0]['body'].lower())
@@ -412,14 +412,14 @@ class DoctorUnavailabilityAndNotificationTests(APITestCase):
 
         # Remaining slot later today is blocked as doctor_away
         slots_res = self.client.get(
-            f'/api/v1/doctors/{self.doc_a.id}/slots/?date={today.isoformat()}'
+            f'/api/doctors/{self.doc_a.id}/slots/?date={today.isoformat()}'
         )
         slot_23 = next(s for s in slots_res.data[0]['slots'] if s['start_time'] == '23:00:00')
         self.assertEqual(slot_23['status'], 'doctor_away')
 
         # Attempting to book 23:00 today returns 409 doctor_unavailable
         self.client.force_authenticate(user=self.other_user)
-        book_res = self.client.post('/api/v1/appointments/', {
+        book_res = self.client.post('/api/appointments/', {
             'schedule': sched_today.id,
             'date': today.isoformat(),
             'start_time': '23:00:00',
@@ -430,7 +430,7 @@ class DoctorUnavailabilityAndNotificationTests(APITestCase):
     def test_emergency_leave_rbac_blocks_patients_and_staff(self):
         for user in (self.patient_users[0][0], self.staff):
             self.client.force_authenticate(user=user)
-            res = self.client.post('/api/v1/leaves/emergency/', {
+            res = self.client.post('/api/leaves/emergency/', {
                 'reason': 'Not allowed',
             })
             self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN)

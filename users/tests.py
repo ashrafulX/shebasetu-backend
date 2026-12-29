@@ -102,7 +102,7 @@ class RBACTests(APITestCase):
         self.assertEqual(duplicates, [], f'Duplicate SQL queries detected: {duplicates}')
 
     def test_public_registration_always_creates_patient_role(self):
-        res = self.client.post('/api/v1/auth/users/', {
+        res = self.client.post('/api/auth/users/', {
             'email': 'newuser@sebasetu.com',
             'password': 'StrongPassword123!',
             'first_name': 'New',
@@ -117,11 +117,11 @@ class RBACTests(APITestCase):
 
     def test_user_cannot_escalate_role_via_me_endpoint(self):
         self.client.force_authenticate(user=self.patient_user)
-        me = self.client.get('/api/v1/auth/users/me/')
+        me = self.client.get('/api/auth/users/me/')
         self.assertEqual(me.status_code, status.HTTP_200_OK)
         self.assertEqual(me.data['role'], User.PATIENT)
 
-        patch = self.client.patch('/api/v1/auth/users/me/', {'role': User.DOCTOR})
+        patch = self.client.patch('/api/auth/users/me/', {'role': User.DOCTOR})
         self.assertEqual(patch.status_code, status.HTTP_200_OK)
         self.patient_user.refresh_from_db()
         self.assertEqual(self.patient_user.role, User.PATIENT)
@@ -136,7 +136,7 @@ class RBACTests(APITestCase):
     def test_staff_and_doctor_cannot_manage_clinics_doctors_or_schedules(self):
         for user in (self.patient_user, self.doctor_user, self.staff):
             self.client.force_authenticate(user=user)
-            res = self.client.post('/api/v1/clinics/', {
+            res = self.client.post('/api/clinics/', {
                 'name': f'Unauthorized {user.role}',
                 'code': f'U{user.id}',
                 'address': 'Dhaka',
@@ -146,7 +146,7 @@ class RBACTests(APITestCase):
 
     def test_staff_can_register_walkin_patient_and_book_appointment(self):
         self.client.force_authenticate(user=self.staff)
-        pat_res = self.client.post('/api/v1/patients/', {
+        pat_res = self.client.post('/api/patients/', {
             'full_name': 'Walkin Patient',
             'phone': '01755555555',
             'date_of_birth': '1990-05-05',
@@ -155,7 +155,7 @@ class RBACTests(APITestCase):
         self.assertEqual(pat_res.status_code, status.HTTP_201_CREATED)
         self.assertIsNone(pat_res.data['user_email'])
 
-        pat_res2 = self.client.post('/api/v1/patients/', {
+        pat_res2 = self.client.post('/api/patients/', {
             'full_name': 'Walkin Patient 2',
             'phone': '01755555556',
             'date_of_birth': '1991-06-06',
@@ -163,7 +163,7 @@ class RBACTests(APITestCase):
         })
         self.assertEqual(pat_res2.status_code, status.HTTP_201_CREATED)
 
-        appt_res = self.client.post('/api/v1/appointments/', {
+        appt_res = self.client.post('/api/appointments/', {
             'patient': pat_res.data['id'],
             'schedule': self.schedule.id,
             'date': self.target_monday.isoformat(),
@@ -185,12 +185,12 @@ class RBACTests(APITestCase):
         )
         self.client.force_authenticate(user=self.doctor_user)
         with CaptureQueriesContext(connection) as ctx:
-            res = self.client.get('/api/v1/patients/')
+            res = self.client.get('/api/patients/')
             self.assertEqual(res.status_code, status.HTTP_200_OK)
         self.assertEqual([item['id'] for item in res.data['results']], [self.patient.id])
         self.assertNoDuplicateQueries(ctx)
 
-        book_res = self.client.post('/api/v1/appointments/', {
+        book_res = self.client.post('/api/appointments/', {
             'patient': self.patient.id,
             'schedule': self.schedule.id,
             'date': self.target_monday.isoformat(),

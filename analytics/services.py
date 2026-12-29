@@ -1,6 +1,6 @@
 from datetime import timedelta
 
-from django.db.models import Avg, Count, DurationField, ExpressionWrapper, F, Q, Sum
+from django.db.models import Avg, Count, DurationField, Exists, ExpressionWrapper, F, OuterRef, Q, Sum
 from django.db.models.functions import TruncDate
 from django.utils import timezone
 
@@ -85,8 +85,7 @@ class AnalyticsService:
         if branch_id:
             items_qs = items_qs.filter(order__branch_id=branch_id)
         daily_tests = dict(
-            items_qs.exclude(status=TestOrderItem.CANCELLED)
-            .order_by()
+            items_qs.order_by()
             .annotate(day=TruncDate('order__created_at'))
             .values_list('day')
             .annotate(total=Count('id'))
@@ -157,14 +156,14 @@ class AnalyticsService:
         orders = AnalyticsService._orders_qs(start, end, branch_id)
 
         activity = Patient.objects.filter(
-            Q(pk__in=appointments.values('patient_id')) | Q(pk__in=orders.values('patient_id'))
+            Q(pk__in=appointments.exclude(status=Appointment.CANCELLED).values('patient_id')) | Q(pk__in=orders.values('patient_id'))
         ).aggregate(
             active_patients=Count('id'),
             returning_patients=Count('id', filter=Q(created_at__date__lt=start)),
         )
 
         if total_visits is None:
-            total_visits = appointments.count()
+            total_visits = appointments.filter(status=Appointment.COMPLETED).count()
         if total_orders is None:
             total_orders = orders.count()
 
@@ -178,13 +177,35 @@ class AnalyticsService:
         }
 
     @staticmethod
+    def _doctors_list(start, end, branch_id=None):
+        """Active doctors, plus those who have left but saw or were due to see patients in the period."""
+        active = Q(is_active=True)
+        if branch_id:
+            active &= Q(branch_id=branch_id)
+        worked = AnalyticsService._appointments_qs(start, end, branch_id).filter(status__in=Appointment.HOLDS_SLOT)
+        return list(
+            Doctor.objects.filter(active | Q(pk__in=worked.values('doctor_id')))
+            .select_related('user', 'branch', 'clinic')
+        )
+
+    @staticmethod
+    def _today_status(slots_by_day, leaves, today):
+        """'available', 'on_leave' or 'no_session' for today."""
+        leaves = [lv for lv in leaves if lv.start_date <= today <= lv.end_date]
+        slots = slots_by_day.get(today.weekday(), ())
+        if any(lv.is_emergency or lv.start_time is None for lv in leaves):
+            return 'on_leave'
+        if not slots:
+            return 'no_session'
+        if all(any(lv.covers(today, start, minutes) for lv in leaves) for start, minutes in slots):
+            return 'on_leave'
+        return 'available'
+
+    @staticmethod
     def _doctors_section(start, end, branch_id=None, doctors_list=None):
         today = timezone.localdate()
         if doctors_list is None:
-            doctors_qs = Doctor.objects.filter(is_active=True).select_related('user', 'branch', 'clinic')
-            if branch_id:
-                doctors_qs = doctors_qs.filter(branch_id=branch_id)
-            doctors_list = list(doctors_qs)
+            doctors_list = AnalyticsService._doctors_list(start, end, branch_id)
 
         schedules_qs = DoctorSchedule.objects.filter(is_active=True, doctor__is_active=True)
         leaves_qs = DoctorLeave.objects.filter(is_active=True, doctor__is_active=True).filter(
@@ -212,7 +233,7 @@ class AnalyticsService:
         # Group schedules & precomputed slot times by doctor and weekday
         slots_by_doc_day = {}
         for sched in schedules_qs:
-            times = [slot_time for _, slot_time in SlotService.grid(sched)]
+            times = [(slot_time, sched.slot_minutes) for _, slot_time in SlotService.grid(sched)]
             slots_by_doc_day.setdefault(sched.doctor_id, {}).setdefault(sched.weekday, []).extend(times)
 
         leaves_by_doc = {}
@@ -226,7 +247,7 @@ class AnalyticsService:
             weekday_counts[wd] = weekday_counts.get(wd, 0) + 1
 
         items = []
-        on_leave_today_count = 0
+        today_counts = {'available': 0, 'on_leave': 0, 'no_session': 0}
         leaves_in_period_total = 0
         emergency_leaves_total = 0
 
@@ -239,9 +260,10 @@ class AnalyticsService:
 
             doc_leaves = leaves_by_doc.get(doctor.pk, [])
             period_leaves = [lv for lv in doc_leaves if lv.start_date <= end and lv.end_date >= start]
-            on_leave_today = any(lv.start_date <= today <= lv.end_date for lv in doc_leaves)
-            if on_leave_today:
-                on_leave_today_count += 1
+            today_status = None
+            if doctor.is_active:
+                today_status = AnalyticsService._today_status(doc_slots, doc_leaves, today)
+                today_counts[today_status] += 1
 
             leave_slots = 0
             if period_leaves and doc_slots:
@@ -252,17 +274,18 @@ class AnalyticsService:
                     for step in range((hi - lo).days + 1):
                         touched_dates.add(lo + timedelta(days=step))
                 for day in touched_dates:
-                    for slot_time in doc_slots.get(day.weekday(), ()):
-                        if any(lv.covers(day, slot_time) for lv in period_leaves):
+                    for slot_time, minutes in doc_slots.get(day.weekday(), ()):
+                        if any(lv.covers(day, slot_time, minutes) for lv in period_leaves):
                             leave_slots += 1
 
             emergency_count = sum(1 for lv in period_leaves if lv.is_emergency)
             leaves_in_period_total += len(period_leaves)
             emergency_leaves_total += emergency_count
 
-            effective_capacity = max(scheduled_slots - leave_slots, 0)
             stats = held_map.get(doctor.pk, {})
             booked = stats.get('booked', 0)
+            # Schedules are kept only in their current form, so a slot that was used counts even if since removed.
+            effective_capacity = max(scheduled_slots - leave_slots, booked)
             completed = stats.get('completed', 0)
             missed = stats.get('missed', 0)
             available_slots = max(effective_capacity - booked, 0)
@@ -274,7 +297,9 @@ class AnalyticsService:
                 'specialty': doctor.specialty,
                 'branch_id': doctor.branch_id,
                 'branch_name': doctor.branch.name if doctor.branch else None,
-                'on_leave_today': on_leave_today,
+                'is_active': doctor.is_active,
+                'today_status': today_status,
+                'on_leave_today': today_status == 'on_leave',
                 'leaves_in_period': len(period_leaves),
                 'emergency_leaves': emergency_count,
                 'scheduled_slots': scheduled_slots,
@@ -289,12 +314,12 @@ class AnalyticsService:
             })
 
         items.sort(key=lambda r: (-r['utilisation_percent'], r['name']))
-        total_active = len(doctors_list)
         return {
             'summary': {
-                'total_active': total_active,
-                'available_today': total_active - on_leave_today_count,
-                'on_leave_today': on_leave_today_count,
+                'total_active': sum(today_counts.values()),
+                'available_today': today_counts['available'],
+                'on_leave_today': today_counts['on_leave'],
+                'no_session_today': today_counts['no_session'],
                 'leaves_in_period': leaves_in_period_total,
                 'emergency_leaves_in_period': emergency_leaves_total,
             },
@@ -324,11 +349,19 @@ class AnalyticsService:
         )
 
     @staticmethod
+    def _reports_qs():
+        """Marks corrections of an already released report, so they are not counted as new releases."""
+        earlier_release = Report.objects.filter(
+            item=OuterRef('item'), version_no__lt=OuterRef('version_no'), approved_at__isnull=False,
+        )
+        return Report.objects.annotate(is_amendment=Exists(earlier_release))
+
+    @staticmethod
     def _diagnostics_section(start, end, branch_id=None, diag_branch_rows=None):
         if diag_branch_rows is None:
             diag_branch_rows = AnalyticsService._diagnostic_branch_rows(start, end, branch_id)
 
-        reports_qs = Report.objects.all()
+        reports_qs = AnalyticsService._reports_qs()
         items_period_qs = TestOrderItem.objects.filter(order__created_at__date__range=(start, end))
         if branch_id:
             reports_qs = reports_qs.filter(item__order__branch_id=branch_id)
@@ -339,12 +372,13 @@ class AnalyticsService:
             output_field=DurationField(),
         )
         approved_q = Q(approved_at__date__range=(start, end))
+        first_release_q = approved_q & Q(is_amendment=False)
         rep_agg = reports_qs.aggregate(
-            reports_released=Count('item_id', filter=approved_q, distinct=True),
-            on_time_reports=Count('item_id', filter=approved_q & Q(approved_at__lte=F('item__due_at')), distinct=True),
-            amended_reports=Count('id', filter=approved_q & Q(version_no__gt=1)),
+            reports_released=Count('id', filter=first_release_q),
+            on_time_reports=Count('id', filter=first_release_q & Q(approved_at__lte=F('item__due_at'))),
+            amended_reports=Count('id', filter=approved_q & Q(is_amendment=True)),
             returned_reports=Count('id', filter=Q(status=Report.RETURNED, released_at__date__range=(start, end))),
-            avg_turnaround=Avg(turnaround_expr, filter=approved_q & Q(item__collected_at__isnull=False)),
+            avg_turnaround=Avg(turnaround_expr, filter=first_release_q & Q(item__collected_at__isnull=False)),
         )
 
         released = rep_agg['reports_released']
@@ -401,9 +435,11 @@ class AnalyticsService:
         patient_rows=None,
         diag_branch_rows=None,
     ):
-        branches_qs = Branch.objects.filter(is_active=True).select_related('clinic')
+        branches_qs = Branch.objects.select_related('clinic')
         appointments_qs = AnalyticsService._appointments_qs(start, end, branch_id)
-        reports_qs = Report.objects.filter(approved_at__date__range=(start, end))
+        reports_qs = AnalyticsService._reports_qs().filter(
+            approved_at__date__range=(start, end), is_amendment=False,
+        )
         if branch_id:
             branches_qs = branches_qs.filter(pk=branch_id)
             reports_qs = reports_qs.filter(item__order__branch_id=branch_id)
@@ -413,7 +449,7 @@ class AnalyticsService:
         if doctors_list is not None:
             doc_counts = {}
             for doc in doctors_list:
-                if doc.branch_id:
+                if doc.is_active and doc.branch_id:
                     doc_counts[doc.branch_id] = doc_counts.get(doc.branch_id, 0) + 1
         else:
             doc_qs = Doctor.objects.filter(is_active=True)
@@ -440,30 +476,39 @@ class AnalyticsService:
         rep_map = dict(
             reports_qs.order_by()
             .values_list('item__order__branch_id')
-            .annotate(released=Count('item_id', distinct=True))
+            .annotate(released=Count('id'))
         )
 
         report = BillingService.financial_report(start, end, branch_id)
         finance = {'totals': report['totals'], 'by_method': report['by_method']}
         money_map = {row['branch_id']: row for row in report['by_branch']}
 
+        # Closed branches and unassigned records stay visible when they have figures, so rows add up to the totals.
+        rows = [(b.pk, b.name, b.code, b.clinic.name, b.is_active) for b in branches_list]
+        if not branch_id:
+            rows.append((None, 'Unassigned', '', '', False))
         branches = []
-        for branch in branches_list:
-            ap = appt_map.get(branch.pk, {})
-            dg = diag_map.get(branch.pk, {})
-            money = money_map.get(branch.pk, {})
+        for pk, name, code, clinic_name, is_active in rows:
+            ap = appt_map.get(pk, {})
+            dg = diag_map.get(pk, {})
+            money = money_map.get(pk, {})
+            new_patients = new_patients_map.get(pk, 0)
+            has_figures = ap or money or new_patients or dg.get('items_ordered') or rep_map.get(pk)
+            if not is_active and not has_figures:
+                continue
             branches.append({
-                'id': branch.pk,
-                'name': branch.name,
-                'code': branch.code,
-                'clinic_name': branch.clinic.name,
-                'active_doctors': doc_counts.get(branch.pk, 0),
-                'new_patients': new_patients_map.get(branch.pk, 0),
+                'id': pk,
+                'name': name,
+                'code': code,
+                'clinic_name': clinic_name,
+                'is_active': is_active,
+                'active_doctors': doc_counts.get(pk, 0),
+                'new_patients': new_patients,
                 'appointments_total': ap.get('total', 0),
                 'visits_completed': ap.get('completed', 0),
                 'no_show': ap.get('no_show', 0),
                 'tests_ordered': dg.get('items_ordered', 0),
-                'reports_released': rep_map.get(branch.pk, 0),
+                'reports_released': rep_map.get(pk, 0),
                 'overdue_samples': dg.get('overdue', 0),
                 'billed_total': money.get('billed_total', '0.00'),
                 'total_discount': money.get('total_discount', '0.00'),
@@ -478,10 +523,7 @@ class AnalyticsService:
 
     @staticmethod
     def overview(start, end, branch_id=None):
-        doctors_qs = Doctor.objects.filter(is_active=True).select_related('user', 'branch', 'clinic')
-        if branch_id:
-            doctors_qs = doctors_qs.filter(branch_id=branch_id)
-        doctors_list = list(doctors_qs)
+        doctors_list = AnalyticsService._doctors_list(start, end, branch_id)
 
         patient_rows = AnalyticsService._patient_branch_rows(start, end, branch_id)
         diag_branch_rows = AnalyticsService._diagnostic_branch_rows(start, end, branch_id)
@@ -495,7 +537,7 @@ class AnalyticsService:
             end,
             branch_id,
             patient_rows=patient_rows,
-            total_visits=operations['total_appointments'],
+            total_visits=operations['completed'],
             total_orders=diagnostics['orders_count'],
         )
         doctors = AnalyticsService._doctors_section(start, end, branch_id, doctors_list=doctors_list)

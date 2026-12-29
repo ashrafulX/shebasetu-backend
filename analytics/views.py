@@ -6,13 +6,13 @@ from rest_framework.viewsets import ViewSet
 
 from analytics.serializers import AnalyticsQuerySerializer
 from analytics.services import AnalyticsService
-from api.permissions import IsSuperuser
+from api.permissions import IsAdmin
 
 # Create your views here.
 
 
 class AnalyticsViewSet(ViewSet):
-    permission_classes = [IsSuperuser]
+    permission_classes = [IsAdmin]
 
     def _params(self, request):
         query = AnalyticsQuerySerializer(data=request.query_params)

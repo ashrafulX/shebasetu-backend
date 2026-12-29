@@ -126,7 +126,7 @@ class BillingAndFinanceTests(APITestCase):
     def test_no_fee_at_booking_auto_billed_only_when_doctor_completes_consultation(self):
         # 1. Patient books appointment -> NO invoice yet!
         self.client.force_authenticate(user=self.patient_user)
-        book_res = self.client.post('/api/v1/appointments/', {
+        book_res = self.client.post('/api/appointments/', {
             'schedule': self.schedule.id,
             'date': self.today.isoformat(),
             'start_time': '23:00:00',
@@ -138,16 +138,16 @@ class BillingAndFinanceTests(APITestCase):
 
         # 2. Staff checks in -> still NO invoice
         self.client.force_authenticate(user=self.staff)
-        self.client.post(f'/api/v1/appointments/{appt_id}/check_in/')
+        self.client.post(f'/api/appointments/{appt_id}/check_in/')
         self.assertEqual(Invoice.objects.count(), 0)
 
         # 3. Doctor calls next -> still NO invoice until consultation completes
         self.client.force_authenticate(user=self.doc_user)
-        self.client.post(f'/api/v1/queues/{self.schedule.id}/call_next/')
+        self.client.post(f'/api/queues/{self.schedule.id}/call_next/')
         self.assertEqual(Invoice.objects.count(), 0)
 
         # 4. Doctor completes consultation -> consultation fee (1000.00) auto-billed at Dhanmondi branch!
-        comp = self.client.post(f'/api/v1/appointments/{appt_id}/complete/')
+        comp = self.client.post(f'/api/appointments/{appt_id}/complete/')
         self.assertEqual(comp.status_code, status.HTTP_200_OK)
         self.assertEqual(Invoice.objects.count(), 1)
         inv = Invoice.objects.select_related('branch').first()
@@ -157,14 +157,14 @@ class BillingAndFinanceTests(APITestCase):
 
         # 5. Customer/Patient cannot access billing/finance endpoints (403)
         self.client.force_authenticate(user=self.patient_user)
-        self.assertEqual(self.client.get('/api/v1/invoices/').status_code, status.HTTP_403_FORBIDDEN)
-        self.assertEqual(self.client.get('/api/v1/transactions/').status_code, status.HTTP_403_FORBIDDEN)
-        self.assertEqual(self.client.get('/api/v1/invoices/report/').status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(self.client.get('/api/invoices/').status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(self.client.get('/api/transactions/').status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(self.client.get('/api/invoices/report/').status_code, status.HTTP_403_FORBIDDEN)
 
     def test_partial_payments_idempotency_discounts_refunds_and_ledger_integrity(self):
         # Create diagnostic order at Uttara branch -> auto-creates 1200.00 invoice at Uttara
         self.client.force_authenticate(user=self.staff)
-        order = self.client.post('/api/v1/test-orders/', {
+        order = self.client.post('/api/test-orders/', {
             'patient': self.patient.id,
             'branch': self.uttara.id,
             'test_ids': [self.cbc.id, self.lipid.id],
@@ -175,7 +175,7 @@ class BillingAndFinanceTests(APITestCase):
         self.assertEqual(inv.branch_id, self.uttara.id)
 
         # Missing Idempotency-Key rejected
-        no_key = self.client.post(f'/api/v1/invoices/{inv.id}/pay/', {
+        no_key = self.client.post(f'/api/invoices/{inv.id}/pay/', {
             'amount': '400.00',
             'method': 'CASH',
         }, format='json')
@@ -185,7 +185,7 @@ class BillingAndFinanceTests(APITestCase):
         # Partial payment #1 (400.00 CASH) -> PARTIAL, due=800.00 (no duplicate queries)
         with CaptureQueriesContext(connection) as pay_ctx:
             pay1 = self.client.post(
-                f'/api/v1/invoices/{inv.id}/pay/',
+                f'/api/invoices/{inv.id}/pay/',
                 {'amount': '400.00', 'method': 'CASH'},
                 format='json',
                 HTTP_IDEMPOTENCY_KEY='pay-key-0001',
@@ -197,7 +197,7 @@ class BillingAndFinanceTests(APITestCase):
 
         # Repeating same Idempotency-Key returns 200 OK without double-charging!
         replay = self.client.post(
-            f'/api/v1/invoices/{inv.id}/pay/',
+            f'/api/invoices/{inv.id}/pay/',
             {'amount': '400.00', 'method': 'CASH'},
             format='json',
             HTTP_IDEMPOTENCY_KEY='pay-key-0001',
@@ -207,7 +207,7 @@ class BillingAndFinanceTests(APITestCase):
 
         # Reusing key with different amount -> 409 idempotency_mismatch
         mismatch = self.client.post(
-            f'/api/v1/invoices/{inv.id}/pay/',
+            f'/api/invoices/{inv.id}/pay/',
             {'amount': '500.00', 'method': 'CASH'},
             format='json',
             HTTP_IDEMPOTENCY_KEY='pay-key-0001',
@@ -216,7 +216,7 @@ class BillingAndFinanceTests(APITestCase):
         self.assertEqual(mismatch.data['code'], 'idempotency_mismatch')
 
         # Staff discount > 10% (120.00) rejected with 400 discount_limit
-        big_disc = self.client.post(f'/api/v1/invoices/{inv.id}/discount/', {
+        big_disc = self.client.post(f'/api/invoices/{inv.id}/discount/', {
             'amount': '300.00',
             'reason': 'VIP',
         }, format='json')
@@ -224,7 +224,7 @@ class BillingAndFinanceTests(APITestCase):
         self.assertEqual(big_disc.data['code'], 'discount_limit')
 
         # Staff discount <= 10% (100.00) allowed -> total becomes 1100.00, due=700.00
-        ok_disc = self.client.post(f'/api/v1/invoices/{inv.id}/discount/', {
+        ok_disc = self.client.post(f'/api/invoices/{inv.id}/discount/', {
             'amount': '100.00',
             'reason': 'Senior citizen',
         }, format='json')
@@ -234,7 +234,7 @@ class BillingAndFinanceTests(APITestCase):
 
         # Overpayment (> 700.00) rejected with 409
         overpay = self.client.post(
-            f'/api/v1/invoices/{inv.id}/pay/',
+            f'/api/invoices/{inv.id}/pay/',
             {'amount': '800.00', 'method': 'CARD'},
             format='json',
             HTTP_IDEMPOTENCY_KEY='pay-key-over',
@@ -244,7 +244,7 @@ class BillingAndFinanceTests(APITestCase):
 
         # Pay remaining 700.00 -> PAID
         pay2 = self.client.post(
-            f'/api/v1/invoices/{inv.id}/pay/',
+            f'/api/invoices/{inv.id}/pay/',
             {'amount': '700.00', 'method': 'MOBILE', 'reference': 'BKASH-123'},
             format='json',
             HTTP_IDEMPOTENCY_KEY='pay-key-0002',
@@ -252,23 +252,24 @@ class BillingAndFinanceTests(APITestCase):
         self.assertEqual(pay2.status_code, status.HTTP_201_CREATED)
         self.assertEqual(pay2.data['status'], 'PAID')
 
-        # Cancel one test item (700.00 Lipid) -> total drops to 400.00, refundable=700.00, status=REFUND_DUE
+        # Cancel one test item (700.00 Lipid) -> discount shrinks to 100 * 500/1200 = 41,
+        # total 459.00, refundable=641.00, status=REFUND_DUE
         lipid_item = next(i for i in order.data['items'] if i['test'] == self.lipid.id)
-        cancel_res = self.client.post(f"/api/v1/test-items/{lipid_item['id']}/cancel/", {
+        cancel_res = self.client.post(f"/api/test-items/{lipid_item['id']}/cancel/", {
             'reason': 'Patient opted out',
         }, format='json')
         self.assertEqual(cancel_res.status_code, status.HTTP_200_OK)
 
         inv.refresh_from_db()
-        self.assertEqual(inv.total, Decimal('400.00'))
-        self.assertEqual(inv.refundable, Decimal('700.00'))
+        self.assertEqual(inv.total, Decimal('459.00'))
+        self.assertEqual(inv.refundable, Decimal('641.00'))
         self.assertEqual(inv.status, 'REFUND_DUE')
 
-        # Desk staff cannot refund (403); Accountant refunds 700.00 -> PAID
+        # Desk staff cannot refund (403); Accountant refunds 641.00 -> PAID
         self.assertEqual(
             self.client.post(
-                f'/api/v1/invoices/{inv.id}/refund/',
-                {'amount': '700.00', 'method': 'CASH', 'reason': 'Cancelled test'},
+                f'/api/invoices/{inv.id}/refund/',
+                {'amount': '641.00', 'method': 'CASH', 'reason': 'Cancelled test'},
                 format='json',
                 HTTP_IDEMPOTENCY_KEY='ref-key-0001',
             ).status_code,
@@ -277,14 +278,14 @@ class BillingAndFinanceTests(APITestCase):
 
         self.client.force_authenticate(user=self.accountant)
         ref = self.client.post(
-            f'/api/v1/invoices/{inv.id}/refund/',
-            {'amount': '700.00', 'method': 'CASH', 'reason': 'Cancelled test'},
+            f'/api/invoices/{inv.id}/refund/',
+            {'amount': '641.00', 'method': 'CASH', 'reason': 'Cancelled test'},
             format='json',
             HTTP_IDEMPOTENCY_KEY='ref-key-0001',
         )
         self.assertEqual(ref.status_code, status.HTTP_201_CREATED)
         self.assertEqual(ref.data['status'], 'PAID')
-        self.assertEqual(Decimal(ref.data['net_paid']), Decimal('400.00'))
+        self.assertEqual(Decimal(ref.data['net_paid']), Decimal('459.00'))
 
         # Transaction ledger is append-only
         tx = Transaction.objects.first()
@@ -314,26 +315,26 @@ class BillingAndFinanceTests(APITestCase):
             booked_by=self.patient_user,
         )
         self.client.force_authenticate(user=self.doc_user)
-        self.client.post(f'/api/v1/appointments/{appt.id}/complete/')
+        self.client.post(f'/api/appointments/{appt.id}/complete/')
         consult_inv = Invoice.objects.get(appointment=appt)
 
         self.client.force_authenticate(user=self.staff)
         self.client.post(
-            f'/api/v1/invoices/{consult_inv.id}/pay/',
+            f'/api/invoices/{consult_inv.id}/pay/',
             {'amount': '600.00', 'method': 'CASH'},
             format='json',
             HTTP_IDEMPOTENCY_KEY='rep-pay-1',
         )
 
         # 2. Diagnostic order at Uttara (500.00, paid 500.00 CARD)
-        order = self.client.post('/api/v1/test-orders/', {
+        order = self.client.post('/api/test-orders/', {
             'patient': self.patient.id,
             'branch': self.uttara.id,
             'test_ids': [self.cbc.id],
         }, format='json')
         diag_inv = Invoice.objects.get(test_order_id=order.data['id'])
         self.client.post(
-            f'/api/v1/invoices/{diag_inv.id}/pay/',
+            f'/api/invoices/{diag_inv.id}/pay/',
             {'amount': '500.00', 'method': 'CARD'},
             format='json',
             HTTP_IDEMPOTENCY_KEY='rep-pay-2',
@@ -342,7 +343,7 @@ class BillingAndFinanceTests(APITestCase):
         # 3. Accountant pulls branch-wise financial report -> constant queries, zero duplicates
         self.client.force_authenticate(user=self.accountant)
         with CaptureQueriesContext(connection) as ctx:
-            report_res = self.client.get('/api/v1/invoices/report/')
+            report_res = self.client.get('/api/invoices/report/')
             self.assertEqual(report_res.status_code, status.HTTP_200_OK)
         self.assertLessEqual(len(ctx), 5)
         self.assertNoDuplicateQueries(ctx)
@@ -360,19 +361,19 @@ class BillingAndFinanceTests(APITestCase):
 
         # List invoices & transactions optimized with zero duplicate queries
         with CaptureQueriesContext(connection) as ctx:
-            inv_list = self.client.get('/api/v1/invoices/')
+            inv_list = self.client.get('/api/invoices/')
             self.assertEqual(inv_list.status_code, status.HTTP_200_OK)
         self.assertLessEqual(len(ctx), 4)
         self.assertNoDuplicateQueries(ctx)
 
         with CaptureQueriesContext(connection) as ctx:
-            tx_list = self.client.get('/api/v1/transactions/')
+            tx_list = self.client.get('/api/transactions/')
             self.assertEqual(tx_list.status_code, status.HTTP_200_OK)
         self.assertLessEqual(len(ctx), 2)
         self.assertNoDuplicateQueries(ctx)
 
         # CSV export works cleanly
-        csv_res = self.client.get('/api/v1/transactions/export/')
+        csv_res = self.client.get('/api/transactions/export/')
         self.assertEqual(csv_res.status_code, status.HTTP_200_OK)
         self.assertIn('text/csv', csv_res['Content-Type'])
         content = csv_res.content.decode('utf-8')

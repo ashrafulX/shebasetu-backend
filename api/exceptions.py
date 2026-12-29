@@ -1,6 +1,7 @@
 import logging
 
 from django.db import DatabaseError, IntegrityError, OperationalError
+from django.db.models import ProtectedError
 from rest_framework import status
 from rest_framework.exceptions import APIException, ValidationError
 from rest_framework.response import Response
@@ -34,7 +35,9 @@ def _first_message(data):
 
 
 def api_exception_handler(exc, context):
-    if isinstance(exc, IntegrityError):
+    if isinstance(exc, ProtectedError):
+        exc = ConflictError('Other records depend on this one, so it cannot be deleted.', code='in_use')
+    elif isinstance(exc, IntegrityError):
         logger.warning('Integrity error: %s', exc)
         exc = ConflictError('A conflicting record already exists. Please refresh and try again.')
     elif isinstance(exc, (OperationalError, DatabaseError)):

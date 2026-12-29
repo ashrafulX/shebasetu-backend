@@ -1,3 +1,5 @@
+from django.db import transaction
+
 from audit.middleware import request_context
 from audit.models import AuditLog
 
@@ -27,6 +29,19 @@ class AuditService:
             ip_address=ctx['ip'],
             request_id=ctx['request_id'],
         )
+
+    @staticmethod
+    @transaction.atomic
+    def delete(actor, obj):
+        """Delete a record and leave a trace of what it was."""
+        details = {
+            'object_type': obj._meta.model_name,
+            'object_id': str(obj.pk),
+            'object_label': str(obj),
+            'branch_id': getattr(obj, 'branch_id', None) or getattr(obj, 'registered_branch_id', None),
+        }
+        obj.delete()
+        AuditService.record(actor, f'{obj._meta.model_name}.deleted', **details)
 
     @staticmethod
     def diff(instance, new_values):

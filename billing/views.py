@@ -14,7 +14,7 @@ from rest_framework.viewsets import ReadOnlyModelViewSet
 
 from api.exceptions import BusinessRuleError
 from api.pagination import DefaultPagination
-from api.permissions import IsFinance, IsFinanceOrStaff, is_schema_view
+from api.permissions import IsFinance, IsFinanceOrStaff, is_schema_view, limit_to_branch
 from billing.models import Invoice, Transaction
 from billing.serializers import (
     DiscountSerializer,
@@ -56,8 +56,7 @@ class InvoiceViewSet(ReadOnlyModelViewSet):
             ),
         )
         user = self.request.user
-        if not user.is_superuser and user.role != User.ADMIN and user.branch_id:
-            queryset = queryset.filter(branch_id=user.branch_id)
+        queryset = limit_to_branch(queryset, user)
         inv_status = self.request.query_params.get('status', '').upper()
         if inv_status == 'PAID':
             queryset = queryset.filter(is_void=False, total=F('paid') - F('refunded'))

@@ -39,12 +39,12 @@ class PatientAPITests(APITestCase):
         self.assertEqual(duplicates, [], f'Duplicate SQL queries detected: {duplicates}')
 
     def test_unauthenticated_user_cannot_access_patients(self):
-        res = self.client.get('/api/v1/patients/')
+        res = self.client.get('/api/patients/')
         self.assertEqual(res.status_code, status.HTTP_401_UNAUTHORIZED)
 
     def test_user_can_create_own_patient_profile(self):
         self.client.force_authenticate(user=self.user1)
-        res = self.client.post('/api/v1/patients/', {
+        res = self.client.post('/api/patients/', {
             'full_name': 'Rahim Uddin',
             'phone': '01711111111',
             'date_of_birth': '1995-05-10',
@@ -65,7 +65,7 @@ class PatientAPITests(APITestCase):
             gender='M',
         )
         self.client.force_authenticate(user=self.user1)
-        res = self.client.post('/api/v1/patients/', {
+        res = self.client.post('/api/patients/', {
             'full_name': 'Another Name',
             'phone': '01722222222',
             'date_of_birth': '1996-01-01',
@@ -82,7 +82,7 @@ class PatientAPITests(APITestCase):
             gender='F',
         )
         self.client.force_authenticate(user=self.admin)
-        res = self.client.post('/api/v1/patients/', {
+        res = self.client.post('/api/patients/', {
             'full_name': 'salma begum',
             'phone': '01733333333',
             'date_of_birth': '1992-08-15',
@@ -94,7 +94,7 @@ class PatientAPITests(APITestCase):
     def test_future_date_of_birth_rejected(self):
         self.client.force_authenticate(user=self.user1)
         future = (timezone.localdate() + timedelta(days=5)).isoformat()
-        res = self.client.post('/api/v1/patients/', {
+        res = self.client.post('/api/patients/', {
             'full_name': 'Future Patient',
             'phone': '01744444444',
             'date_of_birth': future,
@@ -119,15 +119,15 @@ class PatientAPITests(APITestCase):
         )
 
         self.client.force_authenticate(user=self.user1)
-        res_p1 = self.client.get('/api/v1/patients/')
+        res_p1 = self.client.get('/api/patients/')
         self.assertEqual(res_p1.status_code, status.HTTP_200_OK)
         self.assertEqual([item['id'] for item in res_p1.data['results']], [p1.id])
 
-        res_other = self.client.get(f'/api/v1/patients/{p2.id}/')
+        res_other = self.client.get(f'/api/patients/{p2.id}/')
         self.assertEqual(res_other.status_code, status.HTTP_404_NOT_FOUND)
 
         self.client.force_authenticate(user=self.admin)
-        res_admin = self.client.get('/api/v1/patients/')
+        res_admin = self.client.get('/api/patients/')
         self.assertEqual(res_admin.status_code, status.HTTP_200_OK)
         self.assertEqual(len(res_admin.data['results']), 2)
 
@@ -147,7 +147,7 @@ class PatientAPITests(APITestCase):
 
         self.client.force_authenticate(user=self.admin)
         with CaptureQueriesContext(connection) as ctx:
-            res = self.client.get('/api/v1/patients/')
+            res = self.client.get('/api/patients/')
             self.assertEqual(res.status_code, status.HTTP_200_OK)
         self.assertLessEqual(len(ctx), 2)
         self.assertNoDuplicateQueries(ctx)

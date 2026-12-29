@@ -91,6 +91,13 @@ class NotificationService:
         return created
 
     @staticmethod
+    def notify_users(users, title, body, kind=Notification.INFO):
+        """In-app only: employees do not get SMS."""
+        return Notification.objects.bulk_create([
+            Notification(user=user, title=title[:120], body=body, kind=kind) for user in users
+        ])
+
+    @staticmethod
     @transaction.atomic
     def deliver(message_id):
         message = (

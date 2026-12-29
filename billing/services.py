@@ -1,4 +1,4 @@
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
@@ -7,6 +7,7 @@ from django.db.models.functions import Coalesce
 from django.http import Http404
 
 from api.exceptions import BusinessRuleError, ConflictError
+from api.permissions import limit_to_branch
 from audit.services import AuditService
 from billing.models import Invoice, InvoiceItem, Transaction
 from users.models import User
@@ -67,8 +68,8 @@ class BillingService:
     @staticmethod
     def _lock_invoice(invoice_id, actor=None):
         qs = Invoice.objects.select_for_update(of=('self',)).select_related('patient', 'branch')
-        if actor and not actor.is_superuser and actor.role != User.ADMIN and getattr(actor, 'branch_id', None):
-            qs = qs.filter(branch_id=actor.branch_id)
+        if actor:
+            qs = limit_to_branch(qs, actor)
         try:
             return qs.get(pk=invoice_id)
         except (Invoice.DoesNotExist, ValueError):
@@ -84,8 +85,14 @@ class BillingService:
         before = str(invoice.total)
         line.is_cancelled = True
         line.save(update_fields=['is_cancelled'])
+        before_subtotal, before_discount = invoice.subtotal, invoice.discount
         invoice.subtotal = max(invoice.subtotal - line.amount, ZERO)
-        invoice.discount = min(invoice.discount, invoice.subtotal)
+        # Keep the approved discount percentage, not the amount, or cancelling tests would raise it past the limit.
+        # Rounded down to whole taka.
+        if before_subtotal:
+            invoice.discount = (before_discount * invoice.subtotal / before_subtotal).quantize(
+                Decimal('1'), rounding=ROUND_DOWN,
+            )
         invoice.total = invoice.subtotal - invoice.discount
         invoice.is_void = not invoice.items.filter(is_cancelled=False).exists()
         invoice.save(update_fields=['subtotal', 'discount', 'total', 'is_void'])
@@ -93,7 +100,10 @@ class BillingService:
             actor,
             'invoice.item_cancelled',
             invoice,
-            changes={'total': [before, str(invoice.total)]},
+            changes={
+                'total': [before, str(invoice.total)],
+                'discount': [str(before_discount), str(invoice.discount)],
+            },
             reason=reason,
             branch_id=invoice.branch_id,
         )

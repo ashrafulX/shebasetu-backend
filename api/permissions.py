@@ -1,3 +1,4 @@
+from django.db.models import Q
 from rest_framework import permissions
 
 
@@ -71,8 +72,36 @@ class IsAdminOrReadOnly(permissions.BasePermission):
         return bool(
             user
             and user.is_authenticated
-            and (user.is_superuser or user.is_staff or getattr(user, 'role', None) == 'ADMIN')
+            and (user.is_superuser or getattr(user, 'role', None) == 'ADMIN')
         )
+
+
+BRANCH_ROLES = ('STAFF', 'LAB_TECH', 'PATHOLOGIST', 'ACCOUNTANT')
+
+
+def branch_limit(user):
+    """The only branch this employee may work in, or None when not limited to one."""
+    if user.is_superuser or user.role not in BRANCH_ROLES:
+        return None
+    return user.branch_id
+
+
+def can_use_branch(user, branch_id):
+    limit = branch_limit(user)
+    return limit is None or branch_id is None or branch_id == limit
+
+
+def limit_to_branch(queryset, user, field='branch'):
+    """Same rule as can_use_branch: own branch plus records not assigned to any branch."""
+    limit = branch_limit(user)
+    if limit is None:
+        return queryset
+    return queryset.filter(Q(**{field: limit}) | Q(**{f'{field}__isnull': True}))
+
+
+def is_front_desk(user):
+    """Desk staff run bookings and hand over reports; they do not read clinical notes."""
+    return not user.is_superuser and user.role == 'STAFF'
 
 
 def is_schema_view(view):

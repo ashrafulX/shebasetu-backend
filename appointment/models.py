@@ -132,6 +132,7 @@ class Consultation(models.Model):
     prescription = models.TextField(blank=True)
     advice = models.TextField(blank=True)
     follow_up_date = models.DateField(null=True, blank=True)
+    version = models.PositiveIntegerField(default=1)
     recorded_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,
@@ -142,3 +143,33 @@ class Consultation(models.Model):
 
     def __str__(self):
         return f'Consultation for {self.appointment}'
+
+
+class ConsultationRevision(models.Model):
+    """What a consultation said before it was edited. Never updated."""
+
+    consultation = models.ForeignKey(
+        Consultation,
+        on_delete=models.PROTECT,
+        related_name='revisions',
+    )
+    version = models.PositiveIntegerField()
+    diagnosis = models.TextField()
+    prescription = models.TextField(blank=True)
+    advice = models.TextField(blank=True)
+    follow_up_date = models.DateField(null=True, blank=True)
+    recorded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name='+',
+    )
+    recorded_at = models.DateTimeField()
+
+    class Meta:
+        ordering = ['-version']
+        constraints = [
+            models.UniqueConstraint(fields=['consultation', 'version'], name='consultation_revision_once'),
+        ]
+
+    def __str__(self):
+        return f'{self.consultation} v{self.version}'

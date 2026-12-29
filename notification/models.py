@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.db import models
 from django.utils import timezone
 
@@ -15,6 +16,16 @@ class Notification(models.Model):
     patient = models.ForeignKey(
         'patient.Patient',
         on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='notifications',
+    )
+    # Employees get in-app notifications through their account; patients through their profile.
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
         related_name='notifications',
     )
     title = models.CharField(max_length=120)
@@ -28,10 +39,20 @@ class Notification(models.Model):
         ordering = ['-created_at', '-id']
         indexes = [
             models.Index(fields=['patient', 'read_at']),
+            models.Index(fields=['user', 'read_at']),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(patient__isnull=False, user__isnull=True)
+                    | models.Q(patient__isnull=True, user__isnull=False)
+                ),
+                name='notification_has_one_recipient',
+            ),
         ]
 
     def __str__(self):
-        return f'{self.patient}: {self.title}'
+        return f'{self.patient or self.user}: {self.title}'
 
 
 class OutboxMessage(models.Model):

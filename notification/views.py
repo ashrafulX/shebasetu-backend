@@ -4,11 +4,12 @@ from django_filters.rest_framework import DjangoFilterBackend
 from drf_yasg.utils import swagger_auto_schema
 from rest_framework import status
 from rest_framework.decorators import action
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.viewsets import ReadOnlyModelViewSet
 
 from api.pagination import DefaultPagination
-from api.permissions import IsPatient, IsStaff, is_schema_view
+from api.permissions import IsStaff, is_schema_view
 from notification.models import Notification, OutboxMessage
 from notification.serializers import NotificationSerializer, OutboxMessageSerializer
 from notification.services import NotificationService
@@ -19,16 +20,17 @@ from users.models import User
 
 class NotificationViewSet(ReadOnlyModelViewSet):
     serializer_class = NotificationSerializer
-    permission_classes = [IsPatient]
+    permission_classes = [IsAuthenticated]
     pagination_class = DefaultPagination
 
     def get_queryset(self):
         if is_schema_view(self):
             return Notification.objects.none()
         user = self.request.user
-        if user.is_superuser or user.role == User.ADMIN:
+        # Admins may look through everything, but only mark or count their own.
+        if self.action in ('list', 'retrieve') and (user.is_superuser or user.role == User.ADMIN):
             return Notification.objects.all()
-        return Notification.objects.filter(patient__user=user)
+        return Notification.objects.filter(Q(patient__user=user) | Q(user=user))
 
     @action(detail=False, methods=['get'])
     def unread_count(self, request):

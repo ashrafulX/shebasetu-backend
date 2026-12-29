@@ -7,12 +7,12 @@ from django_filters.rest_framework import DjangoFilterBackend
 from drf_yasg.utils import swagger_auto_schema
 from rest_framework import status
 from rest_framework.decorators import action
-from rest_framework.filters import SearchFilter
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.viewsets import GenericViewSet, ReadOnlyModelViewSet
 
 from api.exceptions import BusinessRuleError
+from api.filters import PhoneAwareSearchFilter
 from api.pagination import DefaultPagination
 from api.permissions import (
     IsDoctor,
@@ -20,12 +20,14 @@ from api.permissions import (
     IsPatientOrStaff,
     IsStaff,
     is_schema_view,
+    limit_to_branch,
 )
-from appointment.models import Appointment
+from appointment.models import Appointment, ConsultationRevision
 from appointment.serializers import (
     AppointmentSerializer,
     BookAppointmentSerializer,
     CancelAppointmentSerializer,
+    ConsultationRevisionSerializer,
     ConsultationSerializer,
     LiveAppointmentSerializer,
     PublicQueueDisplaySerializer,
@@ -57,7 +59,7 @@ class AppointmentViewSet(ReadOnlyModelViewSet):
     serializer_class = AppointmentSerializer
     permission_classes = [IsAuthenticated]
     pagination_class = DefaultPagination
-    filter_backends = [DjangoFilterBackend, SearchFilter]
+    filter_backends = [DjangoFilterBackend, PhoneAwareSearchFilter]
     filterset_fields = ['date', 'status', 'doctor', 'clinic', 'branch', 'schedule']
     search_fields = ['patient__full_name', 'patient__phone', 'doctor__user__first_name']
 
@@ -76,7 +78,7 @@ class AppointmentViewSet(ReadOnlyModelViewSet):
         if user.is_superuser or user.role == User.ADMIN:
             return queryset
         if user.role == User.STAFF:
-            return queryset.filter(branch_id=user.branch_id) if user.branch_id else queryset
+            return limit_to_branch(queryset, user)
         if user.role == User.DOCTOR:
             return queryset.filter(doctor__user=user)
         return queryset.filter(patient__user=user)
@@ -159,6 +161,15 @@ class AppointmentViewSet(ReadOnlyModelViewSet):
             status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
         )
 
+    @swagger_auto_schema(responses={200: ConsultationRevisionSerializer(many=True)})
+    @action(detail=True, methods=['get'], url_path='consultation/revisions', permission_classes=[IsDoctor])
+    def consultation_revisions(self, request, pk=None):
+        appointment = self.get_object()
+        revisions = ConsultationRevision.objects.filter(
+            consultation__appointment=appointment,
+        ).select_related('recorded_by')
+        return Response(ConsultationRevisionSerializer(revisions, many=True).data, status=status.HTTP_200_OK)
+
     @swagger_auto_schema(request_body=None, responses={200: AppointmentSerializer})
     @action(detail=True, methods=['post'], permission_classes=[IsStaff])
     def check_in(self, request, pk=None):
@@ -235,6 +246,8 @@ class QueueViewSet(GenericViewSet):
         user = self.request.user
         if user.is_authenticated and not user.is_superuser and user.role == User.DOCTOR:
             return queryset.filter(doctor__user=user)
+        if user.is_authenticated:
+            return limit_to_branch(queryset, user, 'doctor__branch')
         return queryset
 
     @swagger_auto_schema(responses={200: QueueSummarySerializer(many=True)})

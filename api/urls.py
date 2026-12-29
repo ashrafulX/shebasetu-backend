@@ -1,5 +1,4 @@
 from django.urls import include, path
-from djoser.views import UserViewSet
 from rest_framework_nested import routers
 from rest_framework_simplejwt.views import TokenRefreshView
 
@@ -12,7 +11,7 @@ from clinic.views import BranchViewSet, ClinicViewSet, DoctorViewSet, LeaveViewS
 from diagnostic.views import ReportViewSet, TestOrderItemViewSet, TestOrderViewSet, TestViewSet
 from notification.views import MessageViewSet, NotificationViewSet
 from patient.views import PatientViewSet
-from users.views import LoginView, LogoutView
+from users.views import AccountViewSet, LoginView, LogoutView
 
 router = routers.DefaultRouter()
 router.register('clinics', ClinicViewSet, basename='clinics')
@@ -39,9 +38,9 @@ clinic_router.register('branches', BranchViewSet, basename='clinic-branches')
 clinic_router.register('doctors', DoctorViewSet, basename='clinic-doctors')
 
 auth_urls = [
-    path('users/', UserViewSet.as_view({'post': 'create'}), name='user-create'),
-    path('users/me/', UserViewSet.as_view({'get': 'me', 'patch': 'me'}), name='user-me'),
-    path('users/set_password/', UserViewSet.as_view({'post': 'set_password'}), name='user-set-password'),
+    path('users/', AccountViewSet.as_view({'post': 'create'}), name='user-create'),
+    path('users/me/', AccountViewSet.as_view({'get': 'me', 'patch': 'me'}), name='user-me'),
+    path('users/set_password/', AccountViewSet.as_view({'post': 'set_password'}), name='user-set-password'),
     path('jwt/create/', LoginView.as_view(), name='jwt-create'),
     path('jwt/refresh/', TokenRefreshView.as_view(), name='jwt-refresh'),
     path('jwt/blacklist/', LogoutView.as_view(), name='jwt-blacklist'),

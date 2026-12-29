@@ -1,5 +1,5 @@
 from django.db.models import Prefetch, Q
-from django.http import Http404
+from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django_filters.rest_framework import DjangoFilterBackend
 from drf_yasg.utils import swagger_auto_schema
@@ -17,8 +17,11 @@ from api.permissions import (
     IsLabTech,
     IsPathologist,
     IsStaff,
+    is_front_desk,
     is_schema_view,
+    limit_to_branch,
 )
+from audit.mixins import AuditedWritesMixin
 from audit.services import AuditService
 from diagnostic.models import Report, SampleLog, Test, TestOrder, TestOrderItem
 from diagnostic.permissions import TestOrderPermission
@@ -40,7 +43,7 @@ from users.models import User
 # Create your views here.
 
 
-class TestViewSet(ModelViewSet):
+class TestViewSet(AuditedWritesMixin, ModelViewSet):
     queryset = Test.objects.filter(is_active=True)
     serializer_class = TestSerializer
     permission_classes = [IsAdminOrReadOnly]
@@ -72,7 +75,7 @@ class TestOrderViewSet(ReadOnlyModelViewSet):
         if user.is_superuser or user.role == User.ADMIN:
             return queryset
         if user.role in (User.STAFF, User.LAB_TECH, User.PATHOLOGIST):
-            return queryset.filter(branch_id=user.branch_id) if user.branch_id else queryset
+            return limit_to_branch(queryset, user)
         if user.role == User.DOCTOR:
             return queryset.filter(referred_by__user=user)
         return queryset.filter(patient__user=user)
@@ -143,9 +146,8 @@ class TestOrderItemViewSet(ReadOnlyModelViewSet):
     @swagger_auto_schema(responses={200: SampleLogSerializer(many=True)})
     @action(detail=True, methods=['get'], permission_classes=[IsLabPersonnel])
     def timeline(self, request, pk=None):
-        if not TestOrderItem.objects.filter(pk=pk).exists():
-            raise Http404('Test item not found.')
-        logs = SampleLog.objects.filter(item_id=pk).select_related('actor')
+        item = get_object_or_404(limit_to_branch(TestOrderItem.objects.all(), request.user, 'order__branch'), pk=pk)
+        logs = SampleLog.objects.filter(item=item).select_related('actor')
         return Response(SampleLogSerializer(logs, many=True).data, status=status.HTTP_200_OK)
 
     @swagger_auto_schema(request_body=VersionSerializer, responses={200: LabItemSerializer})
@@ -156,7 +158,7 @@ class TestOrderItemViewSet(ReadOnlyModelViewSet):
         item = DiagnosticService.collect_sample(
             request.user, pk, version=serializer.validated_data.get('version'),
         )
-        return Response(LabItemSerializer(item).data, status=status.HTTP_200_OK)
+        return Response(LabItemSerializer(item, context={'request': request}).data, status=status.HTTP_200_OK)
 
     @swagger_auto_schema(request_body=VersionSerializer, responses={200: LabItemSerializer})
     @action(detail=True, methods=['post'], permission_classes=[IsLabTech])
@@ -166,7 +168,7 @@ class TestOrderItemViewSet(ReadOnlyModelViewSet):
         item = DiagnosticService.start_test(
             request.user, pk, version=serializer.validated_data.get('version'),
         )
-        return Response(LabItemSerializer(item).data, status=status.HTTP_200_OK)
+        return Response(LabItemSerializer(item, context={'request': request}).data, status=status.HTTP_200_OK)
 
     @swagger_auto_schema(request_body=VersionReasonSerializer, responses={200: LabItemSerializer})
     @action(detail=True, methods=['post'], permission_classes=[IsLabTech])
@@ -179,7 +181,7 @@ class TestOrderItemViewSet(ReadOnlyModelViewSet):
             reason=serializer.validated_data['reason'],
             version=serializer.validated_data.get('version'),
         )
-        return Response(LabItemSerializer(item).data, status=status.HTTP_200_OK)
+        return Response(LabItemSerializer(item, context={'request': request}).data, status=status.HTTP_200_OK)
 
     @swagger_auto_schema(request_body=SubmitResultsSerializer, responses={200: LabItemSerializer})
     @action(detail=True, methods=['post'], permission_classes=[IsLabTech])
@@ -193,7 +195,7 @@ class TestOrderItemViewSet(ReadOnlyModelViewSet):
             remarks=serializer.validated_data.get('remarks', ''),
             version=serializer.validated_data.get('version'),
         )
-        return Response(LabItemSerializer(item).data, status=status.HTTP_200_OK)
+        return Response(LabItemSerializer(item, context={'request': request}).data, status=status.HTTP_200_OK)
 
     @swagger_auto_schema(request_body=VersionSerializer, responses={200: LabItemSerializer})
     @action(detail=True, methods=['post'], permission_classes=[IsPathologist])
@@ -203,7 +205,7 @@ class TestOrderItemViewSet(ReadOnlyModelViewSet):
         item = DiagnosticService.approve_report(
             request.user, pk, version=serializer.validated_data.get('version'),
         )
-        return Response(LabItemSerializer(item).data, status=status.HTTP_200_OK)
+        return Response(LabItemSerializer(item, context={'request': request}).data, status=status.HTTP_200_OK)
 
     @swagger_auto_schema(request_body=VersionReasonSerializer, responses={200: LabItemSerializer})
     @action(detail=True, methods=['post'], permission_classes=[IsPathologist])
@@ -216,7 +218,7 @@ class TestOrderItemViewSet(ReadOnlyModelViewSet):
             reason=serializer.validated_data['reason'],
             version=serializer.validated_data.get('version'),
         )
-        return Response(LabItemSerializer(item).data, status=status.HTTP_200_OK)
+        return Response(LabItemSerializer(item, context={'request': request}).data, status=status.HTTP_200_OK)
 
     @swagger_auto_schema(request_body=VersionReasonSerializer, responses={200: LabItemSerializer})
     @action(detail=True, methods=['post'], permission_classes=[IsPathologist])
@@ -229,7 +231,7 @@ class TestOrderItemViewSet(ReadOnlyModelViewSet):
             reason=serializer.validated_data['reason'],
             version=serializer.validated_data.get('version'),
         )
-        return Response(LabItemSerializer(item).data, status=status.HTTP_200_OK)
+        return Response(LabItemSerializer(item, context={'request': request}).data, status=status.HTTP_200_OK)
 
     @swagger_auto_schema(request_body=VersionSerializer, responses={200: LabItemSerializer})
     @action(detail=True, methods=['post'], permission_classes=[IsStaff])
@@ -239,7 +241,7 @@ class TestOrderItemViewSet(ReadOnlyModelViewSet):
         item = DiagnosticService.mark_delivered(
             request.user, pk, version=serializer.validated_data.get('version'),
         )
-        return Response(LabItemSerializer(item).data, status=status.HTTP_200_OK)
+        return Response(LabItemSerializer(item, context={'request': request}).data, status=status.HTTP_200_OK)
 
     @swagger_auto_schema(request_body=CancelTestItemSerializer, responses={200: LabItemSerializer})
     @action(detail=True, methods=['post'], permission_classes=[IsStaff])
@@ -252,7 +254,7 @@ class TestOrderItemViewSet(ReadOnlyModelViewSet):
             reason=serializer.validated_data.get('reason', ''),
             version=serializer.validated_data.get('version'),
         )
-        return Response(LabItemSerializer(item).data, status=status.HTTP_200_OK)
+        return Response(LabItemSerializer(item, context={'request': request}).data, status=status.HTTP_200_OK)
 
 
 class ReportViewSet(ReadOnlyModelViewSet):
@@ -273,14 +275,22 @@ class ReportViewSet(ReadOnlyModelViewSet):
             'reviewed_by',
         ).filter(status=Report.READY)
         user = self.request.user
-        if user.is_superuser or user.role in (User.STAFF, User.LAB_TECH, User.PATHOLOGIST, User.ADMIN):
+        if user.is_superuser or user.role in (User.STAFF, User.ADMIN):
+            # The desk hands over old reports whichever branch made them; opening one is logged.
             return queryset
+        if user.role in (User.LAB_TECH, User.PATHOLOGIST):
+            return limit_to_branch(queryset, user, 'item__order__branch')
         if user.role == User.DOCTOR:
             return queryset.filter(
                 Q(item__order__referred_by__user=user)
                 | Q(item__order__patient__appointments__doctor__user=user)
             ).distinct()
         return queryset.filter(item__order__patient__user=user)
+
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        context['hide_results'] = self.action == 'list' and is_front_desk(self.request.user)
+        return context
 
     def retrieve(self, request, *args, **kwargs):
         report = self.get_object()

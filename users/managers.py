@@ -2,10 +2,15 @@ from django.contrib.auth.base_user import BaseUserManager
 
 
 class CustomUserManager(BaseUserManager):
+    def get_by_natural_key(self, email):
+        # Emails are stored in lower case. The exact match first keeps older
+        # accounts that differ only by letter case able to sign in.
+        return self.filter(email=email).first() or self.get(email=str(email).strip().lower())
+
     def create_user(self, email, password=None, **extra_fields):
         if not email:
             raise ValueError('Email must be required!')
-        email = self.normalize_email(email)
+        email = email.strip().lower()
         user = self.model(email=email, **extra_fields)
         user.set_password(password)
         user.save(using=self._db)

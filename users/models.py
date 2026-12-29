@@ -1,5 +1,8 @@
 from django.contrib.auth.models import AbstractUser
+from django.core.exceptions import ValidationError
 from django.db import models
+
+from clinic.models import STRANDED, has_upcoming
 from users.managers import CustomUserManager
 
 # Create your models here.
@@ -40,6 +43,19 @@ class User(AbstractUser):
     REQUIRED_FIELDS = []
 
     objects = CustomUserManager()
+
+    def clean(self):
+        super().clean()
+        doctor = getattr(self, 'doctor', None) if self.pk else None
+        if doctor and has_upcoming(doctor.appointments):
+            if not self.is_active:
+                raise ValidationError({'is_active': STRANDED})
+            if self.role != User.DOCTOR:
+                raise ValidationError({'role': STRANDED})
+
+    def save(self, *args, **kwargs):
+        self.email = (self.email or '').strip().lower()
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f"First name: {self.first_name}, Email: {self.email}"

@@ -7,10 +7,13 @@ from django.http import Http404
 from django.utils import timezone
 
 from api.exceptions import BusinessRuleError, ConflictError
+from api.permissions import can_use_branch
+from appointment.models import Appointment
 from audit.services import AuditService
 from diagnostic.models import Report, SampleLog, Test, TestOrder, TestOrderItem
 from notification.models import Notification
 from notification.services import NotificationService
+from users.models import User
 
 
 class DiagnosticService:
@@ -26,6 +29,14 @@ class DiagnosticService:
     @staticmethod
     @transaction.atomic
     def create_order(actor, patient, branch, test_ids, appointment=None, referred_by=None):
+        if not can_use_branch(actor, branch.pk):
+            raise BusinessRuleError('You can only order tests at your own branch.', code='other_branch')
+        if (
+            not actor.is_superuser
+            and actor.role == User.DOCTOR
+            and not Appointment.objects.filter(patient=patient, doctor__user=actor).exists()
+        ):
+            raise BusinessRuleError('You can only order tests for your own patients.', code='not_your_patient')
         if not branch.is_active:
             raise BusinessRuleError('Selected branch is not active.', code='branch_inactive')
 
@@ -91,7 +102,7 @@ class DiagnosticService:
         return order
 
     @staticmethod
-    def _lock_item(item_id, version=None):
+    def _lock_item(actor, item_id, version=None):
         try:
             item = (
                 TestOrderItem.objects.select_for_update(of=('self',))
@@ -99,6 +110,8 @@ class DiagnosticService:
                 .get(pk=item_id)
             )
         except (TestOrderItem.DoesNotExist, ValueError):
+            raise Http404('Test item not found.')
+        if not can_use_branch(actor, item.order.branch_id):
             raise Http404('Test item not found.')
         DiagnosticService._check_version(item, version)
         return item
@@ -156,7 +169,7 @@ class DiagnosticService:
     @staticmethod
     @transaction.atomic
     def collect_sample(actor, item_id, version=None):
-        item = DiagnosticService._lock_item(item_id, version=version)
+        item = DiagnosticService._lock_item(actor, item_id, version=version)
         now = timezone.now()
         attempt = int(item.sample_code.rsplit('-', 1)[1]) + 1 if item.sample_code else 1
         sample_code = f'{item.order.branch.code}-{item.pk:06d}-{attempt}'
@@ -174,7 +187,7 @@ class DiagnosticService:
     @staticmethod
     @transaction.atomic
     def start_test(actor, item_id, version=None):
-        item = DiagnosticService._lock_item(item_id, version=version)
+        item = DiagnosticService._lock_item(actor, item_id, version=version)
         if item.status != TestOrderItem.COLLECTED:
             raise ConflictError('This sample is not waiting to be started.', code='invalid_status')
         item = DiagnosticService._move(
@@ -190,7 +203,7 @@ class DiagnosticService:
     @staticmethod
     @transaction.atomic
     def reject_sample(actor, item_id, reason, version=None):
-        item = DiagnosticService._lock_item(item_id, version=version)
+        item = DiagnosticService._lock_item(actor, item_id, version=version)
         if Report.objects.filter(item=item, status=Report.READY).exists():
             raise BusinessRuleError(
                 'An approved report already exists for this test. Order a new test instead.',
@@ -270,7 +283,7 @@ class DiagnosticService:
     @staticmethod
     @transaction.atomic
     def submit_results(actor, item_id, values, remarks='', version=None):
-        item = DiagnosticService._lock_item(item_id, version=version)
+        item = DiagnosticService._lock_item(actor, item_id, version=version)
         if item.status != TestOrderItem.IN_PROGRESS:
             raise ConflictError(
                 f'Test must be in lab before submitting results (currently "{item.get_status_display()}").',
@@ -315,7 +328,7 @@ class DiagnosticService:
     @staticmethod
     @transaction.atomic
     def approve_report(actor, item_id, version=None):
-        item = DiagnosticService._lock_item(item_id, version=version)
+        item = DiagnosticService._lock_item(actor, item_id, version=version)
         report = (
             Report.objects.filter(item=item, status=Report.SUBMITTED)
             .select_related('prepared_by')
@@ -373,7 +386,7 @@ class DiagnosticService:
     @staticmethod
     @transaction.atomic
     def send_back(actor, item_id, reason, version=None):
-        item = DiagnosticService._lock_item(item_id, version=version)
+        item = DiagnosticService._lock_item(actor, item_id, version=version)
         report = (
             Report.objects.filter(item=item, status=Report.SUBMITTED)
             .select_related('prepared_by')
@@ -408,14 +421,24 @@ class DiagnosticService:
     @staticmethod
     @transaction.atomic
     def amend_report(actor, item_id, reason, version=None):
-        item = DiagnosticService._lock_item(item_id, version=version)
-        if item.status != TestOrderItem.READY:
+        item = DiagnosticService._lock_item(actor, item_id, version=version)
+        if item.status not in (TestOrderItem.READY, TestOrderItem.DELIVERED):
             raise ConflictError('Only an approved report can be amended.', code='invalid_status')
         item = DiagnosticService._move(
             actor,
             item,
             TestOrderItem.IN_PROGRESS,
             note=f'Amendment requested: {reason}',
+            delivered_at=None,
+        )
+        NotificationService.notify(
+            patient_id=item.order.patient_id,
+            title='Report Being Corrected',
+            body=(
+                f'Your {item.test.name} report is being corrected. Please do not rely on the current '
+                f'version; we will let you know when the corrected report is ready.'
+            ),
+            kind=Notification.URGENT,
         )
         AuditService.record(
             actor,
@@ -429,7 +452,7 @@ class DiagnosticService:
     @staticmethod
     @transaction.atomic
     def mark_delivered(actor, item_id, version=None):
-        item = DiagnosticService._lock_item(item_id, version=version)
+        item = DiagnosticService._lock_item(actor, item_id, version=version)
         item = DiagnosticService._move(
             actor,
             item,
@@ -442,7 +465,7 @@ class DiagnosticService:
     @staticmethod
     @transaction.atomic
     def cancel_item(actor, item_id, reason='', version=None):
-        item = DiagnosticService._lock_item(item_id, version=version)
+        item = DiagnosticService._lock_item(actor, item_id, version=version)
         item = DiagnosticService._move(actor, item, TestOrderItem.CANCELLED, note=reason)
         from billing.services import BillingService
         BillingService.cancel_test_charge(actor, item, reason=reason)

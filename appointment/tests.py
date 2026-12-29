@@ -122,7 +122,7 @@ class AppointmentAPITests(APITestCase):
 
     def test_patient_books_within_4pm_to_10pm_and_gets_auto_serial(self):
         self.client.force_authenticate(user=self.user1)
-        res1 = self.client.post('/api/v1/appointments/', {
+        res1 = self.client.post('/api/appointments/', {
             'schedule': self.schedule.id,
             'date': self.target_monday.isoformat(),
             'start_time': '16:00:00',
@@ -133,7 +133,7 @@ class AppointmentAPITests(APITestCase):
         self.assertEqual(res1.data['status'], Appointment.BOOKED)
 
         self.client.force_authenticate(user=self.user2)
-        res2 = self.client.post('/api/v1/appointments/', {
+        res2 = self.client.post('/api/appointments/', {
             'schedule': self.schedule.id,
             'date': self.target_monday.isoformat(),
             'start_time': '16:30:00',
@@ -144,7 +144,7 @@ class AppointmentAPITests(APITestCase):
     def test_booking_outside_doctor_hours_is_rejected(self):
         self.client.force_authenticate(user=self.user1)
         for invalid_time in ('15:30:00', '22:00:00', '16:10:00'):
-            res = self.client.post('/api/v1/appointments/', {
+            res = self.client.post('/api/appointments/', {
                 'schedule': self.schedule.id,
                 'date': self.target_monday.isoformat(),
                 'start_time': invalid_time,
@@ -154,7 +154,7 @@ class AppointmentAPITests(APITestCase):
     def test_booking_wrong_weekday_or_past_date_is_rejected(self):
         self.client.force_authenticate(user=self.user1)
         tuesday = self.target_monday + timedelta(days=1)
-        res_day = self.client.post('/api/v1/appointments/', {
+        res_day = self.client.post('/api/appointments/', {
             'schedule': self.schedule.id,
             'date': tuesday.isoformat(),
             'start_time': '16:00:00',
@@ -162,7 +162,7 @@ class AppointmentAPITests(APITestCase):
         self.assertEqual(res_day.status_code, status.HTTP_400_BAD_REQUEST)
 
         yesterday = timezone.localdate() - timedelta(days=1)
-        res_past = self.client.post('/api/v1/appointments/', {
+        res_past = self.client.post('/api/appointments/', {
             'schedule': self.schedule.id,
             'date': yesterday.isoformat(),
             'start_time': '16:00:00',
@@ -171,7 +171,7 @@ class AppointmentAPITests(APITestCase):
 
     def test_two_patients_cannot_book_same_slot_at_same_time(self):
         self.client.force_authenticate(user=self.user1)
-        first = self.client.post('/api/v1/appointments/', {
+        first = self.client.post('/api/appointments/', {
             'schedule': self.schedule.id,
             'date': self.target_monday.isoformat(),
             'start_time': '17:00:00',
@@ -180,7 +180,7 @@ class AppointmentAPITests(APITestCase):
         self.assertEqual(first.data['serial'], 3)
 
         self.client.force_authenticate(user=self.user2)
-        second = self.client.post('/api/v1/appointments/', {
+        second = self.client.post('/api/appointments/', {
             'schedule': self.schedule.id,
             'date': self.target_monday.isoformat(),
             'start_time': '17:00:00',
@@ -215,7 +215,7 @@ class AppointmentAPITests(APITestCase):
 
     def test_same_patient_cannot_double_book_same_doctor_or_same_time(self):
         self.client.force_authenticate(user=self.user1)
-        first = self.client.post('/api/v1/appointments/', {
+        first = self.client.post('/api/appointments/', {
             'schedule': self.schedule.id,
             'date': self.target_monday.isoformat(),
             'start_time': '16:00:00',
@@ -223,7 +223,7 @@ class AppointmentAPITests(APITestCase):
         self.assertEqual(first.status_code, status.HTTP_201_CREATED)
 
         # Same doctor, different slot same day
-        same_doc = self.client.post('/api/v1/appointments/', {
+        same_doc = self.client.post('/api/appointments/', {
             'schedule': self.schedule.id,
             'date': self.target_monday.isoformat(),
             'start_time': '16:30:00',
@@ -232,7 +232,7 @@ class AppointmentAPITests(APITestCase):
         self.assertEqual(same_doc.data['code'], 'already_booked')
 
         # Different doctor, exact same date & time
-        same_time = self.client.post('/api/v1/appointments/', {
+        same_time = self.client.post('/api/appointments/', {
             'schedule': self.schedule2.id,
             'date': self.target_monday.isoformat(),
             'start_time': '16:00:00',
@@ -242,7 +242,7 @@ class AppointmentAPITests(APITestCase):
 
     def test_cancel_frees_slot_and_allows_rebooking(self):
         self.client.force_authenticate(user=self.user1)
-        booked = self.client.post('/api/v1/appointments/', {
+        booked = self.client.post('/api/appointments/', {
             'schedule': self.schedule.id,
             'date': self.target_monday.isoformat(),
             'start_time': '16:00:00',
@@ -251,31 +251,31 @@ class AppointmentAPITests(APITestCase):
         appt_id = booked.data['id']
 
         slots_taken = self.client.get(
-            f'/api/v1/doctors/{self.doctor.id}/slots/?date={self.target_monday.isoformat()}'
+            f'/api/doctors/{self.doctor.id}/slots/?date={self.target_monday.isoformat()}'
         )
         self.assertEqual(slots_taken.data[0]['slots'][0]['status'], 'taken')
 
-        cancelled = self.client.post(f'/api/v1/appointments/{appt_id}/cancel/', {
+        cancelled = self.client.post(f'/api/appointments/{appt_id}/cancel/', {
             'reason': 'Personal emergency',
         })
         self.assertEqual(cancelled.status_code, status.HTTP_200_OK)
         self.assertEqual(cancelled.data['status'], Appointment.CANCELLED)
 
         # Cancelling again returns 409
-        again = self.client.post(f'/api/v1/appointments/{appt_id}/cancel/', {
+        again = self.client.post(f'/api/appointments/{appt_id}/cancel/', {
             'reason': 'Again',
         })
         self.assertEqual(again.status_code, status.HTTP_409_CONFLICT)
 
         # Slot is free again
         slots_free = self.client.get(
-            f'/api/v1/doctors/{self.doctor.id}/slots/?date={self.target_monday.isoformat()}'
+            f'/api/doctors/{self.doctor.id}/slots/?date={self.target_monday.isoformat()}'
         )
         self.assertEqual(slots_free.data[0]['slots'][0]['status'], 'available')
 
         # Another patient can now take the exact same slot & serial
         self.client.force_authenticate(user=self.user2)
-        rebooked = self.client.post('/api/v1/appointments/', {
+        rebooked = self.client.post('/api/appointments/', {
             'schedule': self.schedule.id,
             'date': self.target_monday.isoformat(),
             'start_time': '16:00:00',
@@ -285,7 +285,7 @@ class AppointmentAPITests(APITestCase):
 
     def test_patient_cannot_cancel_another_patients_appointment(self):
         self.client.force_authenticate(user=self.user1)
-        booked = self.client.post('/api/v1/appointments/', {
+        booked = self.client.post('/api/appointments/', {
             'schedule': self.schedule.id,
             'date': self.target_monday.isoformat(),
             'start_time': '16:00:00',
@@ -293,12 +293,12 @@ class AppointmentAPITests(APITestCase):
         appt_id = booked.data['id']
 
         self.client.force_authenticate(user=self.user2)
-        res = self.client.post(f'/api/v1/appointments/{appt_id}/cancel/', {'reason': 'Nope'})
+        res = self.client.post(f'/api/appointments/{appt_id}/cancel/', {'reason': 'Nope'})
         self.assertEqual(res.status_code, status.HTTP_404_NOT_FOUND)
 
     def test_user_without_patient_profile_gets_clear_error(self):
         self.client.force_authenticate(user=self.user_no_profile)
-        res = self.client.post('/api/v1/appointments/', {
+        res = self.client.post('/api/appointments/', {
             'schedule': self.schedule.id,
             'date': self.target_monday.isoformat(),
             'start_time': '16:00:00',
@@ -328,7 +328,7 @@ class AppointmentAPITests(APITestCase):
         # List appointments: constant queries (count + select), zero duplicates
         self.client.force_authenticate(user=self.admin)
         with CaptureQueriesContext(connection) as ctx:
-            res = self.client.get('/api/v1/appointments/')
+            res = self.client.get('/api/appointments/')
             self.assertEqual(res.status_code, status.HTTP_200_OK)
             self.assertEqual(len(res.data['results']), 5)
         self.assertLessEqual(len(ctx), 2)
@@ -337,7 +337,7 @@ class AppointmentAPITests(APITestCase):
         # Live doctor slots with booked appointments & leaves: <= 4 queries, zero duplicates
         with CaptureQueriesContext(connection) as ctx:
             res_slots = self.client.get(
-                f'/api/v1/doctors/{self.doctor.id}/slots/?date={self.target_monday.isoformat()}'
+                f'/api/doctors/{self.doctor.id}/slots/?date={self.target_monday.isoformat()}'
             )
             self.assertEqual(res_slots.status_code, status.HTTP_200_OK)
         self.assertLessEqual(len(ctx), 4)
@@ -346,7 +346,7 @@ class AppointmentAPITests(APITestCase):
         # Book appointment: zero duplicate queries
         self.client.force_authenticate(user=self.user1)
         with CaptureQueriesContext(connection) as ctx:
-            res_book = self.client.post('/api/v1/appointments/', {
+            res_book = self.client.post('/api/appointments/', {
                 'schedule': self.schedule.id,
                 'date': self.target_monday.isoformat(),
                 'start_time': '20:00:00',
@@ -357,7 +357,7 @@ class AppointmentAPITests(APITestCase):
         # Cancel appointment: zero duplicate queries
         appt_id = res_book.data['id']
         with CaptureQueriesContext(connection) as ctx:
-            res_cancel = self.client.post(f'/api/v1/appointments/{appt_id}/cancel/', {
+            res_cancel = self.client.post(f'/api/appointments/{appt_id}/cancel/', {
                 'reason': 'Changed plan',
             })
             self.assertEqual(res_cancel.status_code, status.HTTP_200_OK)
@@ -496,37 +496,37 @@ class QueueAPITests(APITestCase):
         # Staff checks in all 3 patients for Doctor A and Doctor B
         self.client.force_authenticate(user=self.staff)
         for appt in self.appts_a + self.appts_b:
-            res = self.client.post(f'/api/v1/appointments/{appt.id}/check_in/')
+            res = self.client.post(f'/api/appointments/{appt.id}/check_in/')
             self.assertEqual(res.status_code, status.HTTP_200_OK)
             self.assertEqual(res.data['status'], Appointment.CHECKED_IN)
 
         # Doctor A calls serial 1
         self.client.force_authenticate(user=self.doc_a_user)
-        call_a1 = self.client.post(f'/api/v1/queues/{self.sched_a.id}/call_next/')
+        call_a1 = self.client.post(f'/api/queues/{self.sched_a.id}/call_next/')
         self.assertEqual(call_a1.status_code, status.HTTP_200_OK)
         self.assertEqual(call_a1.data['serial'], 1)
         self.assertEqual(call_a1.data['status'], Appointment.IN_CONSULTATION)
 
         # Doctor A cannot call next while serial 1 is still in consultation
-        blocked = self.client.post(f'/api/v1/queues/{self.sched_a.id}/call_next/')
+        blocked = self.client.post(f'/api/queues/{self.sched_a.id}/call_next/')
         self.assertEqual(blocked.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(blocked.data['code'], 'consultation_open')
 
         # Doctor B calls serial 1, completes it, and calls serial 2
         self.client.force_authenticate(user=self.doc_b_user)
-        call_b1 = self.client.post(f'/api/v1/queues/{self.sched_b.id}/call_next/')
+        call_b1 = self.client.post(f'/api/queues/{self.sched_b.id}/call_next/')
         self.assertEqual(call_b1.status_code, status.HTTP_200_OK)
-        done_b1 = self.client.post(f'/api/v1/appointments/{self.appts_b[0].id}/complete/')
+        done_b1 = self.client.post(f'/api/appointments/{self.appts_b[0].id}/complete/')
         self.assertEqual(done_b1.status_code, status.HTTP_200_OK)
         self.assertEqual(done_b1.data['status'], Appointment.COMPLETED)
-        call_b2 = self.client.post(f'/api/v1/queues/{self.sched_b.id}/call_next/')
+        call_b2 = self.client.post(f'/api/queues/{self.sched_b.id}/call_next/')
         self.assertEqual(call_b2.status_code, status.HTTP_200_OK)
         self.assertEqual(call_b2.data['serial'], 2)
 
         # Patient #3 of Doctor A checks live status: my_serial=3, now_serving=1, ahead=2
         self.client.force_authenticate(user=self.patients_a[2][0])
         with CaptureQueriesContext(connection) as ctx:
-            live_a3 = self.client.get(f'/api/v1/appointments/{self.appts_a[2].id}/live/')
+            live_a3 = self.client.get(f'/api/appointments/{self.appts_a[2].id}/live/')
             self.assertEqual(live_a3.status_code, status.HTTP_200_OK)
         self.assertEqual(live_a3.data['my_serial'], 3)
         self.assertEqual(live_a3.data['now_serving'], 1)
@@ -536,7 +536,7 @@ class QueueAPITests(APITestCase):
 
         # Patient #3 of Doctor B checks live status: my_serial=3, now_serving=2, ahead=1
         self.client.force_authenticate(user=self.patients_b[2][0])
-        live_b3 = self.client.get(f'/api/v1/appointments/{self.appts_b[2].id}/live/')
+        live_b3 = self.client.get(f'/api/appointments/{self.appts_b[2].id}/live/')
         self.assertEqual(live_b3.status_code, status.HTTP_200_OK)
         self.assertEqual(live_b3.data['my_serial'], 3)
         self.assertEqual(live_b3.data['now_serving'], 2)
@@ -545,7 +545,7 @@ class QueueAPITests(APITestCase):
         # Public queues overview shows EACH doctor's current now_serving in <= 2 queries!
         self.client.force_authenticate(user=None)
         with CaptureQueriesContext(connection) as ctx:
-            overview = self.client.get('/api/v1/queues/')
+            overview = self.client.get('/api/queues/')
             self.assertEqual(overview.status_code, status.HTTP_200_OK)
         self.assertLessEqual(len(ctx), 2)
         self.assertNoDuplicateQueries(ctx)
@@ -555,7 +555,7 @@ class QueueAPITests(APITestCase):
 
         # Public display screen shows serials only (no patient names) in <= 2 queries
         with CaptureQueriesContext(connection) as ctx:
-            display = self.client.get(f'/api/v1/queues/{self.sched_a.id}/display/')
+            display = self.client.get(f'/api/queues/{self.sched_a.id}/display/')
             self.assertEqual(display.status_code, status.HTTP_200_OK)
         self.assertEqual(display.data['now_serving'], 1)
         self.assertEqual(display.data['next_serials'], [2, 3])
@@ -565,26 +565,26 @@ class QueueAPITests(APITestCase):
     def test_skip_requeues_absent_patient_and_marks_no_show_after_three_misses(self):
         self.client.force_authenticate(user=self.staff)
         for appt in self.appts_a[:2]:
-            self.client.post(f'/api/v1/appointments/{appt.id}/check_in/')
+            self.client.post(f'/api/appointments/{appt.id}/check_in/')
 
         self.client.force_authenticate(user=self.doc_a_user)
         # Call serial 1, skip once -> requeued behind serial 2
-        self.client.post(f'/api/v1/queues/{self.sched_a.id}/call_next/')
-        skip1 = self.client.post(f'/api/v1/appointments/{self.appts_a[0].id}/skip/')
+        self.client.post(f'/api/queues/{self.sched_a.id}/call_next/')
+        skip1 = self.client.post(f'/api/appointments/{self.appts_a[0].id}/skip/')
         self.assertEqual(skip1.status_code, status.HTTP_200_OK)
         self.assertEqual(skip1.data['status'], Appointment.CHECKED_IN)
         self.assertEqual(skip1.data['missed_calls'], 1)
 
         # Next call now picks serial 2
-        call2 = self.client.post(f'/api/v1/queues/{self.sched_a.id}/call_next/')
+        call2 = self.client.post(f'/api/queues/{self.sched_a.id}/call_next/')
         self.assertEqual(call2.data['serial'], 2)
-        self.client.post(f'/api/v1/appointments/{self.appts_a[1].id}/complete/')
+        self.client.post(f'/api/appointments/{self.appts_a[1].id}/complete/')
 
         # Call serial 1 again twice more -> 3rd skip marks NO_SHOW
-        self.client.post(f'/api/v1/queues/{self.sched_a.id}/call_next/')
-        self.client.post(f'/api/v1/appointments/{self.appts_a[0].id}/skip/')
-        self.client.post(f'/api/v1/queues/{self.sched_a.id}/call_next/')
-        skip3 = self.client.post(f'/api/v1/appointments/{self.appts_a[0].id}/skip/')
+        self.client.post(f'/api/queues/{self.sched_a.id}/call_next/')
+        self.client.post(f'/api/appointments/{self.appts_a[0].id}/skip/')
+        self.client.post(f'/api/queues/{self.sched_a.id}/call_next/')
+        skip3 = self.client.post(f'/api/appointments/{self.appts_a[0].id}/skip/')
         self.assertEqual(skip3.status_code, status.HTTP_200_OK)
         self.assertEqual(skip3.data['status'], Appointment.NO_SHOW)
 
@@ -592,29 +592,29 @@ class QueueAPITests(APITestCase):
         # Patient cannot check_in or call_next
         self.client.force_authenticate(user=self.patients_a[0][0])
         self.assertEqual(
-            self.client.post(f'/api/v1/appointments/{self.appts_a[0].id}/check_in/').status_code,
+            self.client.post(f'/api/appointments/{self.appts_a[0].id}/check_in/').status_code,
             status.HTTP_403_FORBIDDEN,
         )
         self.assertEqual(
-            self.client.post(f'/api/v1/queues/{self.sched_a.id}/call_next/').status_code,
+            self.client.post(f'/api/queues/{self.sched_a.id}/call_next/').status_code,
             status.HTTP_403_FORBIDDEN,
         )
 
         # Staff checks in Doctor A's patient, but cannot call_next
         self.client.force_authenticate(user=self.staff)
         self.assertEqual(
-            self.client.post(f'/api/v1/appointments/{self.appts_a[0].id}/check_in/').status_code,
+            self.client.post(f'/api/appointments/{self.appts_a[0].id}/check_in/').status_code,
             status.HTTP_200_OK,
         )
         self.assertEqual(
-            self.client.post(f'/api/v1/queues/{self.sched_a.id}/call_next/').status_code,
+            self.client.post(f'/api/queues/{self.sched_a.id}/call_next/').status_code,
             status.HTTP_403_FORBIDDEN,
         )
 
         # Doctor B cannot call_next on Doctor A's schedule
         self.client.force_authenticate(user=self.doc_b_user)
         self.assertEqual(
-            self.client.post(f'/api/v1/queues/{self.sched_a.id}/call_next/').status_code,
+            self.client.post(f'/api/queues/{self.sched_a.id}/call_next/').status_code,
             status.HTTP_404_NOT_FOUND,
         )
 

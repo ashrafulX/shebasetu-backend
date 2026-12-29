@@ -8,9 +8,11 @@ from appointment.models import Appointment
 from appointment.services import AppointmentService
 from audit.models import AuditLog
 from audit.services import AuditService
+from billing.services import BillingService
 from diagnostic.models import TestOrderItem
 from notification.models import Notification
 from notification.services import NotificationService
+from users.models import User
 
 logger = logging.getLogger(__name__)
 
@@ -96,7 +98,44 @@ def close_past_appointments():
                 branch_id=locked.branch_id or locked.doctor.branch_id,
             )
             closed += 1
+
+    # The patient was called in, but nobody pressed "complete": finish and bill the visit.
+    open_ids = list(
+        Appointment.objects.filter(date__lt=today, status=Appointment.IN_CONSULTATION).values_list('pk', flat=True)
+    )
+    for appt_id in open_ids:
+        with transaction.atomic():
+            locked = AppointmentService._lock_for_update(appt_id)
+            if locked.status != Appointment.IN_CONSULTATION:
+                continue
+            slot = timedelta(minutes=locked.schedule.slot_minutes)
+            AppointmentService._move(
+                locked, Appointment.COMPLETED, completed_at=(locked.called_at or timezone.now()) + slot,
+            )
+            BillingService.bill_appointment(locked)
+            AuditService.record(
+                None,
+                'appointment.completed',
+                locked,
+                changes={'status': [Appointment.IN_CONSULTATION, Appointment.COMPLETED]},
+                reason='Doctor did not mark the visit complete; closed automatically',
+                branch_id=locked.branch_id or locked.doctor.branch_id,
+            )
+            closed += 1
     return closed
+
+
+def _overdue_recipients(item, employees):
+    """Whoever can move the sample forward now; admins when that branch has nobody."""
+    if item.status == TestOrderItem.IN_REVIEW:
+        role = User.PATHOLOGIST
+    else:
+        role = User.LAB_TECH
+        assigned = [e for e in employees if e.pk == item.assigned_to_id]
+        if assigned:
+            return assigned
+    team = [e for e in employees if e.role == role and e.branch_id in (None, item.order.branch_id)]
+    return team or [e for e in employees if e.role == User.ADMIN]
 
 
 def escalate_overdue_samples():
@@ -118,18 +157,32 @@ def escalate_overdue_samples():
             created_at__date=today,
         ).values_list('object_id', flat=True)
     )
+    employees = list(
+        User.objects.filter(is_active=True, role__in=(User.LAB_TECH, User.PATHOLOGIST, User.ADMIN))
+    )
     escalated = 0
     for item in overdue_items:
         if str(item.pk) in already_logged:
             continue
-        AuditService.record(
-            None,
-            'sample.overdue_escalated',
-            item,
-            changes={'sample_code': item.sample_code, 'due_at': item.due_at.isoformat()},
-            reason=f'{item.test.name} sample passed turnaround SLA',
-            branch_id=item.order.branch_id,
-        )
+        with transaction.atomic():
+            NotificationService.notify_users(
+                _overdue_recipients(item, employees),
+                title='Sample Overdue',
+                body=(
+                    f'{item.test.name} sample {item.sample_code} was due '
+                    f'{timezone.localtime(item.due_at):%d %b %Y %I:%M %p} and is still '
+                    f'"{item.get_status_display()}".'
+                ),
+                kind=Notification.URGENT,
+            )
+            AuditService.record(
+                None,
+                'sample.overdue_escalated',
+                item,
+                changes={'sample_code': item.sample_code, 'due_at': item.due_at.isoformat()},
+                reason=f'{item.test.name} sample passed turnaround SLA',
+                branch_id=item.order.branch_id,
+            )
         escalated += 1
     return escalated
 

@@ -1,6 +1,7 @@
 from datetime import datetime, time, timedelta
 
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.http import Http404
 from django.utils import timezone
 
@@ -14,7 +15,7 @@ def lock_doctor(doctor_id):
     try:
         return (
             Doctor.objects.select_for_update(of=('self',))
-            .select_related('user', 'clinic')
+            .select_related('user', 'clinic', 'branch')
             .get(pk=doctor_id)
         )
     except Doctor.DoesNotExist:
@@ -60,7 +61,7 @@ class SlotService:
         for serial, start in SlotService.grid(schedule):
             if start in taken:
                 state = 'taken'
-            elif any(leave.covers(target_date, start) for leave in leaves):
+            elif any(leave.covers(target_date, start, schedule.slot_minutes) for leave in leaves):
                 state = 'doctor_away'
             elif target_date < now.date() or (target_date == now.date() and start <= now.time()):
                 state = 'past'
@@ -119,6 +120,8 @@ class SlotService:
 
 
 class ScheduleService:
+    SLOT_FIELDS = {'weekday', 'start_time', 'end_time', 'slot_minutes', 'is_active'}
+
     @staticmethod
     def _ensure_no_overlap(doctor, weekday, start_time, end_time, exclude_id=None):
         qs = DoctorSchedule.objects.filter(
@@ -157,29 +160,118 @@ class ScheduleService:
     @staticmethod
     @transaction.atomic
     def update_schedule(schedule, actor=None, **data):
-        doctor = lock_doctor(data.get('doctor', schedule.doctor).pk)
-        weekday = data.get('weekday', schedule.weekday)
-        start_time = data.get('start_time', schedule.start_time)
-        end_time = data.get('end_time', schedule.end_time)
-        is_active = data.get('is_active', schedule.is_active)
-
-        if is_active:
-            ScheduleService._ensure_no_overlap(
-                doctor, weekday, start_time, end_time, exclude_id=schedule.pk,
+        if 'doctor' in data and data['doctor'].pk != schedule.doctor_id:
+            raise BusinessRuleError(
+                'A session cannot move to another doctor. Close it and create a new one.',
+                code='doctor_change',
             )
-
+        doctor = lock_doctor(schedule.doctor_id)
+        schedule = DoctorSchedule.objects.get(pk=schedule.pk)
         changes = AuditService.diff(schedule, data)
         for field, value in data.items():
             setattr(schedule, field, value)
+        schedule.doctor = doctor
+        if not changes:
+            return schedule
+
+        if schedule.is_active:
+            ScheduleService._ensure_no_overlap(
+                doctor, schedule.weekday, schedule.start_time, schedule.end_time, exclude_id=schedule.pk,
+            )
+        affects_slots = not ScheduleService.SLOT_FIELDS.isdisjoint(changes)
+        if affects_slots:
+            ScheduleService._ensure_session_not_running(schedule)
         try:
             with transaction.atomic():
                 schedule.save()
         except IntegrityError:
             raise ConflictError('Schedule could not be updated due to a conflict.', code='schedule_conflict')
-        schedule.doctor = doctor
-        if changes:
-            AuditService.record(actor, 'schedule.updated', schedule, changes=changes, branch_id=doctor.branch_id)
+        if affects_slots:
+            moved, displaced = ScheduleService._realign_appointments(schedule, doctor)
+            changes.update(renumbered_appointments=moved, displaced_appointments=displaced)
+            ScheduleService._tell_team(
+                actor,
+                doctor,
+                'Doctor Schedule Changed',
+                f'{schedule}. {displaced} patient(s) must reschedule and {moved} got a new serial number.',
+            )
+        AuditService.record(actor, 'schedule.updated', schedule, changes=changes, branch_id=doctor.branch_id)
         return schedule
+
+    @staticmethod
+    def _tell_team(actor, doctor, title, body):
+        """Let the doctor and the desk of that branch know, except whoever made the change."""
+        from notification.models import Notification
+        from notification.services import NotificationService
+
+        desk = Q(role=User.STAFF) & (Q(branch=doctor.branch_id) | Q(branch__isnull=True))
+        team = User.objects.filter(Q(pk=doctor.user_id) | desk, is_active=True)
+        if actor:
+            team = team.exclude(pk=actor.pk)
+        NotificationService.notify_users(team, title, body, kind=Notification.URGENT)
+
+    @staticmethod
+    def _ensure_session_not_running(schedule):
+        from appointment.models import Appointment
+
+        started = Appointment.objects.filter(
+            schedule=schedule,
+            date=timezone.localdate(),
+            status__in=set(Appointment.HOLDS_SLOT) - {Appointment.BOOKED},
+        ).exists()
+        if started:
+            raise ConflictError(
+                "Today's session has already started. Record a leave to stop it now, or change the time tomorrow.",
+                code='session_in_progress',
+            )
+
+    @staticmethod
+    def _realign_appointments(schedule, doctor):
+        """Fit booked patients into the changed session; displace and inform those who no longer fit."""
+        from appointment.models import Appointment
+        from notification.models import Notification
+        from notification.services import NotificationService
+
+        serials = {start: serial for serial, start in SlotService.grid(schedule)}
+        booked = Appointment.objects.select_for_update(of=('self',)).filter(
+            schedule=schedule, date__gte=timezone.localdate(), status=Appointment.BOOKED,
+        )
+        renumbered, displaced, notifications = [], [], []
+        for appt in booked:
+            when = f'{appt.date:%d %b %Y} at {appt.start_time:%I:%M %p}'
+            fits = schedule.is_active and appt.date.weekday() == schedule.weekday and appt.start_time in serials
+            if not fits:
+                displaced.append(appt.pk)
+                notifications.append({
+                    'patient_id': appt.patient_id,
+                    'title': 'Doctor Schedule Changed',
+                    'body': (
+                        f'{doctor.name} changed their schedule, so your appointment on {when} '
+                        f'cannot take place. Please reschedule for another available slot.'
+                    ),
+                    'kind': Notification.URGENT,
+                })
+            elif appt.serial != serials[appt.start_time]:
+                appt.serial = serials[appt.start_time]
+                renumbered.append(appt)
+                notifications.append({
+                    'patient_id': appt.patient_id,
+                    'title': 'Your Serial Number Changed',
+                    'body': (
+                        f'Your appointment with {doctor.name} on {when} is unchanged, '
+                        f'but your serial is now #{appt.serial}.'
+                    ),
+                    'kind': Notification.INFO,
+                })
+        now = timezone.now()
+        for appt in renumbered:
+            appt.updated_at = now
+        Appointment.objects.bulk_update(renumbered, ['serial', 'updated_at'])
+        Appointment.objects.filter(pk__in=displaced).update(
+            status=Appointment.NEEDS_RESCHEDULE, cancel_reason='Doctor schedule changed', updated_at=now,
+        )
+        NotificationService.notify_many(notifications)
+        return len(renumbered), len(displaced)
 
     @staticmethod
     @transaction.atomic
@@ -219,22 +311,23 @@ class ScheduleService:
         except IntegrityError:
             raise ConflictError('Could not save unavailability record.', code='leave_conflict')
 
-        displace_statuses = (
-            Appointment.OPEN
-            if is_emergency
-            else (Appointment.BOOKED, Appointment.CHECKED_IN)
-        )
-        affected_qs = Appointment.objects.filter(
-            doctor=doctor,
-            date__range=(max(start_date, today), end_date),
-            status__in=displace_statuses,
-        )
-        if not is_emergency and start_time and end_time:
-            affected_qs = affected_qs.filter(start_time__gte=start_time, start_time__lt=end_time)
+        if is_emergency:
+            ScheduleService._finish_recorded_visit(actor, doctor)
 
-        affected = list(
-            affected_qs.select_for_update(of=('self',)).only('id', 'patient_id', 'date', 'start_time', 'serial')
+        # In an emergency the doctor is gone for the day, so everybody still open is displaced.
+        candidates = (
+            Appointment.objects.select_for_update(of=('self',))
+            .filter(
+                doctor=doctor,
+                date__range=(max(start_date, today), end_date),
+                status__in=Appointment.OPEN if is_emergency else (Appointment.BOOKED, Appointment.CHECKED_IN),
+            )
+            .select_related('schedule')
         )
+        affected = [
+            appt for appt in candidates
+            if is_emergency or leave.covers(appt.date, appt.start_time, appt.schedule.slot_minutes)
+        ]
         if affected:
             update_kwargs = {
                 'status': Appointment.NEEDS_RESCHEDULE,
@@ -284,7 +377,38 @@ class ScheduleService:
             reason=reason,
             branch_id=doctor.branch_id,
         )
+        ScheduleService._tell_team(
+            actor,
+            doctor,
+            'Emergency: Doctor Unavailable' if is_emergency else 'Doctor Unavailable',
+            f'{doctor.name} is unavailable {ScheduleService._period(leave)} ({reason}). '
+            f'{len(affected)} patient(s) were asked to reschedule.',
+        )
         return leave, len(affected)
+
+    @staticmethod
+    def _period(leave):
+        days = f'{leave.start_date:%d %b %Y}'
+        if leave.end_date != leave.start_date:
+            days += f' to {leave.end_date:%d %b %Y}'
+        if leave.start_time:
+            days += f', {leave.start_time:%I:%M %p} to {leave.end_time:%I:%M %p}'
+        return days
+
+    @staticmethod
+    def _finish_recorded_visit(actor, doctor):
+        """A patient whose notes are already written has been seen: complete and bill, do not displace."""
+        from appointment.models import Appointment
+        from appointment.services import QueueService
+
+        seen = Appointment.objects.filter(
+            doctor=doctor,
+            date=timezone.localdate(),
+            status=Appointment.IN_CONSULTATION,
+            consultation__isnull=False,
+        ).values_list('pk', flat=True)
+        for appointment_id in list(seen):
+            QueueService.complete(actor, appointment_id)
 
     @staticmethod
     def emergency_leave(actor, doctor_id, reason, end_date=None):
@@ -333,8 +457,49 @@ class ScheduleService:
         except DoctorLeave.DoesNotExist:
             raise Http404('Leave record not found.')
 
+        leave.doctor = doctor
+        if not leave.is_active:
+            return leave
         leave.is_active = False
         leave.save(update_fields=['is_active'])
-        leave.doctor = doctor
         AuditService.record(actor, 'leave.cancelled', leave, branch_id=doctor.branch_id)
+        ScheduleService._announce_return(actor, leave, doctor)
         return leave
+
+    @staticmethod
+    def _announce_return(actor, leave, doctor):
+        """Tell patients this leave displaced, if their time is still ahead and no other leave covers it."""
+        from appointment.models import Appointment
+        from notification.models import Notification
+        from notification.services import NotificationService
+
+        now = timezone.localtime()
+        if leave.end_date < now.date():
+            return
+        other_leaves = list(DoctorLeave.objects.filter(doctor=doctor, is_active=True, end_date__gte=now.date()))
+        displaced = Appointment.objects.filter(
+            doctor=doctor,
+            status=Appointment.NEEDS_RESCHEDULE,
+            cancel_reason=leave.reason[:300],
+            date__range=(max(leave.start_date, now.date()), leave.end_date),
+            schedule__is_active=True,
+        ).select_related('schedule')
+        NotificationService.notify_many([
+            {
+                'patient_id': appt.patient_id,
+                'title': 'Doctor Available Again',
+                'body': (
+                    f'{doctor.name} is available again on {appt.date:%d %b %Y}. If you still want to come at '
+                    f'{appt.start_time:%I:%M %p}, please reschedule to that time before someone else takes it.'
+                ),
+                'kind': Notification.URGENT,
+            }
+            for appt in displaced
+            if (appt.date, appt.start_time) > (now.date(), now.time())
+            and not any(
+                other.covers(appt.date, appt.start_time, appt.schedule.slot_minutes) for other in other_leaves
+            )
+        ])
+        ScheduleService._tell_team(
+            actor, doctor, 'Doctor Available Again', f'{doctor.name} cancelled the leave of {ScheduleService._period(leave)}.',
+        )

@@ -120,13 +120,13 @@ class AuditAndConcurrencyTests(APITestCase):
         self.assertEqual(duplicates, [], f'Duplicate SQL queries detected: {duplicates}')
 
     def test_jwt_login_success_and_failure_recorded_in_audit_log(self):
-        fail_res = self.client.post('/api/v1/auth/jwt/create/', {
+        fail_res = self.client.post('/api/auth/jwt/create/', {
             'email': 'staff1@sebasetu.com',
             'password': 'WrongPassword!',
         }, format='json')
         self.assertEqual(fail_res.status_code, status.HTTP_401_UNAUTHORIZED)
 
-        ok_res = self.client.post('/api/v1/auth/jwt/create/', {
+        ok_res = self.client.post('/api/auth/jwt/create/', {
             'email': 'staff1@sebasetu.com',
             'password': 'Password123!',
         }, format='json')
@@ -153,7 +153,7 @@ class AuditAndConcurrencyTests(APITestCase):
     def test_simultaneous_patient_edits_prevented_by_version_lock_and_audited_with_diff(self):
         # Both staff1 and staff2 read patient at version=1
         self.client.force_authenticate(user=self.staff1)
-        first_edit = self.client.patch(f'/api/v1/patients/{self.patient.id}/', {
+        first_edit = self.client.patch(f'/api/patients/{self.patient.id}/', {
             'phone': '01722222222',
             'version': 1,
             'reason': 'Patient updated phone number',
@@ -170,7 +170,7 @@ class AuditAndConcurrencyTests(APITestCase):
 
         # Staff2 submits stale version=1 -> 409 version_conflict, phone NOT overwritten
         self.client.force_authenticate(user=self.staff2)
-        stale_edit = self.client.patch(f'/api/v1/patients/{self.patient.id}/', {
+        stale_edit = self.client.patch(f'/api/patients/{self.patient.id}/', {
             'phone': '01799999999',
             'version': 1,
         }, format='json')
@@ -184,7 +184,7 @@ class AuditAndConcurrencyTests(APITestCase):
     def test_business_actions_recorded_in_audit_log_and_append_only_enforced(self):
         # Order test -> collect -> start -> submit -> approve -> emergency leave
         self.client.force_authenticate(user=self.staff1)
-        order = self.client.post('/api/v1/test-orders/', {
+        order = self.client.post('/api/test-orders/', {
             'patient': self.patient.id,
             'branch': self.branch.id,
             'test_ids': [self.test_cbc.id],
@@ -192,18 +192,18 @@ class AuditAndConcurrencyTests(APITestCase):
         item_id = order.data['items'][0]['id']
 
         self.client.force_authenticate(user=self.lab_tech)
-        c = self.client.post(f'/api/v1/test-items/{item_id}/collect/', {'version': 1}, format='json')
-        st = self.client.post(f'/api/v1/test-items/{item_id}/start/', {'version': c.data['version']}, format='json')
-        sub = self.client.post(f'/api/v1/test-items/{item_id}/submit/', {
+        c = self.client.post(f'/api/test-items/{item_id}/collect/', {'version': 1}, format='json')
+        st = self.client.post(f'/api/test-items/{item_id}/start/', {'version': c.data['version']}, format='json')
+        sub = self.client.post(f'/api/test-items/{item_id}/submit/', {
             'version': st.data['version'],
             'values': {'Hemoglobin': '13.5'},
         }, format='json')
 
         self.client.force_authenticate(user=self.pathologist)
-        self.client.post(f'/api/v1/test-items/{item_id}/approve/', {'version': sub.data['version']}, format='json')
+        self.client.post(f'/api/test-items/{item_id}/approve/', {'version': sub.data['version']}, format='json')
 
         self.client.force_authenticate(user=self.doc_user)
-        self.client.post('/api/v1/leaves/emergency/', {'reason': 'Urgent surgery'}, format='json')
+        self.client.post('/api/leaves/emergency/', {'reason': 'Urgent surgery'}, format='json')
 
         actions = set(AuditLog.objects.values_list('action', flat=True))
         for expected in (
@@ -255,11 +255,11 @@ class AuditAndConcurrencyTests(APITestCase):
 
         for user in (self.patient_user, self.staff1, self.doc_user, self.lab_tech):
             self.client.force_authenticate(user=user)
-            self.assertEqual(self.client.get('/api/v1/audit-logs/').status_code, status.HTTP_403_FORBIDDEN)
+            self.assertEqual(self.client.get('/api/audit-logs/').status_code, status.HTTP_403_FORBIDDEN)
 
         self.client.force_authenticate(user=self.superuser)
         with CaptureQueriesContext(connection) as ctx:
-            res = self.client.get('/api/v1/audit-logs/')
+            res = self.client.get('/api/audit-logs/')
             self.assertEqual(res.status_code, status.HTTP_200_OK)
         self.assertLessEqual(len(ctx), 2)
         self.assertNoDuplicateQueries(ctx)

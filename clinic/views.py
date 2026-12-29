@@ -12,6 +12,7 @@ from rest_framework.viewsets import GenericViewSet, ModelViewSet
 from api.exceptions import BusinessRuleError, ConflictError
 from api.pagination import DefaultPagination
 from api.permissions import IsAdminOrReadOnly, IsDoctor, is_schema_view
+from audit.mixins import AuditedWritesMixin
 from clinic.models import Branch, Clinic, Doctor, DoctorLeave, DoctorSchedule
 from clinic.permissions import LeavePermission
 from clinic.serializers import (
@@ -30,7 +31,7 @@ from users.models import User
 # Create your views here.
 
 
-class ClinicViewSet(ModelViewSet):
+class ClinicViewSet(AuditedWritesMixin, ModelViewSet):
     queryset = Clinic.objects.annotate(
         doctor_count=Count('doctors', filter=Q(doctors__is_active=True)),
     ).order_by('name')
@@ -42,7 +43,7 @@ class ClinicViewSet(ModelViewSet):
     ordering_fields = ['name', 'created_at']
 
 
-class BranchViewSet(ModelViewSet):
+class BranchViewSet(AuditedWritesMixin, ModelViewSet):
     serializer_class = BranchSerializer
     permission_classes = [IsAdminOrReadOnly]
     pagination_class = DefaultPagination
@@ -63,12 +64,12 @@ class BranchViewSet(ModelViewSet):
         if clinic_pk is not None:
             extra['clinic_id'] = clinic_pk
         try:
-            serializer.save(**extra)
+            super().perform_create(serializer, **extra)
         except IntegrityError:
             raise ConflictError('A branch with this name or code already exists.', code='branch_exists')
 
 
-class DoctorViewSet(ModelViewSet):
+class DoctorViewSet(AuditedWritesMixin, ModelViewSet):
     serializer_class = DoctorSerializer
     permission_classes = [IsAdminOrReadOnly]
     pagination_class = DefaultPagination
@@ -97,10 +98,10 @@ class DoctorViewSet(ModelViewSet):
         if clinic_pk is not None:
             extra['clinic_id'] = clinic_pk
         try:
-            instance = serializer.save(**extra)
+            super().perform_create(serializer, **extra)
         except IntegrityError:
             raise ConflictError('This user is already registered as a doctor.', code='doctor_exists')
-        instance._prefetched_objects_cache = {'schedules': []}
+        serializer.instance._prefetched_objects_cache = {'schedules': []}
 
     @swagger_auto_schema(query_serializer=SlotQuerySerializer, responses={200: DaySlotsSerializer(many=True)})
     @action(detail=True, methods=['get'])
@@ -112,7 +113,7 @@ class DoctorViewSet(ModelViewSet):
         return Response(DaySlotsSerializer(data, many=True).data)
 
 
-class ScheduleViewSet(ModelViewSet):
+class ScheduleViewSet(AuditedWritesMixin, ModelViewSet):
     queryset = DoctorSchedule.objects.select_related('doctor__user', 'doctor__clinic')
     serializer_class = ScheduleSerializer
     permission_classes = [IsAdminOrReadOnly]

@@ -1,6 +1,7 @@
 from rest_framework import serializers
+from rest_framework.fields import empty
 
-from clinic.models import Branch, Clinic, Doctor, DoctorLeave, DoctorSchedule
+from clinic.models import STRANDED, Branch, Clinic, Doctor, DoctorLeave, DoctorSchedule
 
 
 class ClinicSerializer(serializers.ModelSerializer):
@@ -59,13 +60,21 @@ class DoctorSerializer(serializers.ModelSerializer):
             clinic_id = view.kwargs['clinic_pk']
         if branch and str(branch.clinic_id) != str(clinic_id):
             raise serializers.ValidationError({'branch': 'This branch does not belong to the selected clinic.'})
+        if self.instance and 'branch' in attrs and self.instance.would_strand_patients(branch.pk if branch else None):
+            raise serializers.ValidationError({'branch': STRANDED})
         return attrs
+
+
+class OptionalBooleanField(serializers.BooleanField):
+    # HTML forms omit unticked boxes and DRF reads that as False, which would close a session by accident.
+    default_empty_html = empty
 
 
 class ScheduleSerializer(serializers.ModelSerializer):
     doctor_name = serializers.CharField(source='doctor.name', read_only=True)
     clinic_name = serializers.CharField(source='doctor.clinic.name', read_only=True)
     weekday_name = serializers.CharField(source='get_weekday_display', read_only=True)
+    is_active = OptionalBooleanField(required=False)
 
     class Meta:
         model = DoctorSchedule
@@ -74,7 +83,6 @@ class ScheduleSerializer(serializers.ModelSerializer):
             'weekday', 'weekday_name', 'start_time', 'end_time',
             'slot_minutes', 'room', 'is_active',
         ]
-        read_only_fields = ['is_active']
 
     def validate(self, attrs):
         start_time = attrs.get('start_time', getattr(self.instance, 'start_time', None))

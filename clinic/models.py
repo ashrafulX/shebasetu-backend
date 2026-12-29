@@ -1,10 +1,22 @@
+from datetime import datetime, timedelta
+
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.db.models import F, Q
+from django.utils import timezone
 
 # Create your models here.
+
+STRANDED = 'Patients still have upcoming appointments here. Record a leave or reschedule them first.'
+
+
+def has_upcoming(appointments):
+    """Whether patients still expect to be seen; such records must not change behind their back."""
+    return appointments.filter(
+        date__gte=timezone.localdate(), status__in=('BOOKED', 'CHECKED_IN', 'IN_CONSULTATION'),
+    ).exists()
 
 
 class Clinic(models.Model):
@@ -20,6 +32,11 @@ class Clinic(models.Model):
 
     def __str__(self):
         return self.name
+
+    def clean(self):
+        super().clean()
+        if self.pk and not self.is_active and has_upcoming(self.appointments):
+            raise ValidationError({'is_active': STRANDED})
 
 
 class Branch(models.Model):
@@ -49,6 +66,8 @@ class Branch(models.Model):
         super().clean()
         if self.pk and self.doctors.exclude(clinic_id=self.clinic_id).exists():
             raise ValidationError({'clinic': 'This branch has doctors, so it cannot move to another clinic.'})
+        if self.pk and not self.is_active and has_upcoming(self.appointments):
+            raise ValidationError({'is_active': STRANDED})
 
 
 class Doctor(models.Model):
@@ -94,6 +113,17 @@ class Doctor(models.Model):
         super().clean()
         if self.branch_id and self.branch.clinic_id != self.clinic_id:
             raise ValidationError({'branch': 'This branch does not belong to the selected clinic.'})
+        if not self.pk:
+            return
+        if not self.is_active and has_upcoming(self.appointments):
+            raise ValidationError({'is_active': STRANDED})
+        if self.would_strand_patients(self.branch_id):
+            raise ValidationError({'branch': STRANDED})
+
+    def would_strand_patients(self, new_branch_id):
+        """Moving to another branch would send booked patients to the wrong place."""
+        current = Doctor.objects.filter(pk=self.pk).values_list('branch_id', flat=True).first()
+        return current is not None and current != new_branch_id and has_upcoming(self.appointments)
 
 
 class DoctorSchedule(models.Model):
@@ -177,9 +207,13 @@ class DoctorLeave(models.Model):
     def __str__(self):
         return f'{self.doctor} unavailable {self.start_date} to {self.end_date}'
 
-    def covers(self, target_date, target_time):
+    def covers(self, target_date, start, minutes=0):
+        """Whether a slot of this length starting then overlaps the leave."""
         if not (self.start_date <= target_date <= self.end_date):
             return False
         if self.start_time is None:
             return True
-        return self.start_time <= target_time < self.end_time
+        slot_end = datetime.combine(target_date, start) + timedelta(minutes=minutes)
+        return start < self.end_time and (
+            start >= self.start_time or slot_end > datetime.combine(target_date, self.start_time)
+        )

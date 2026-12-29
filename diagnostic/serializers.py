@@ -1,6 +1,7 @@
 from django.utils import timezone
 from rest_framework import serializers
 
+from api.permissions import is_front_desk
 from clinic.models import Branch
 from diagnostic.models import Report, SampleLog, Test, TestOrder, TestOrderItem
 from patient.models import Patient
@@ -20,13 +21,27 @@ class ReportHistorySerializer(serializers.ModelSerializer):
     test_name = serializers.CharField(source='item.test.name', read_only=True)
     branch_name = serializers.CharField(source='item.order.branch.name', read_only=True)
     abnormal_count = serializers.SerializerMethodField()
+    under_revision = serializers.SerializerMethodField()
 
     class Meta:
         model = Report
         fields = [
             'id', 'test_name', 'branch_name', 'version_no', 'status',
-            'results', 'remarks', 'abnormal_count', 'approved_at', 'released_at',
+            'results', 'remarks', 'abnormal_count', 'under_revision',
+            'approved_at', 'released_at',
         ]
+
+    def to_representation(self, report):
+        data = super().to_representation(report)
+        if self.context.get('hide_results'):
+            for field in ('results', 'remarks', 'abnormal_count'):
+                data.pop(field)
+        return data
+
+    def get_under_revision(self, report):
+        return report.status == Report.READY and report.item.status not in (
+            TestOrderItem.READY, TestOrderItem.DELIVERED,
+        )
 
     def get_abnormal_count(self, report):
         return sum(row.get('flag') in ('LOW', 'HIGH') for row in report.results)
@@ -91,7 +106,7 @@ class LabItemSerializer(serializers.ModelSerializer):
         if not reports:
             return None
         report = reports[0]
-        return {
+        data = {
             'id': str(report.id),
             'version_no': report.version_no,
             'status': report.status,
@@ -103,6 +118,11 @@ class LabItemSerializer(serializers.ModelSerializer):
             'approved_at': report.approved_at,
             'released_at': report.released_at,
         }
+        request = self.context.get('request')
+        if request is not None and is_front_desk(request.user):
+            for field in ('results', 'remarks', 'review_note'):
+                data.pop(field)
+        return data
 
 
 class TestOrderItemBriefSerializer(serializers.ModelSerializer):

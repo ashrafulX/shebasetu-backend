@@ -11,14 +11,28 @@ from django.utils import timezone
 from api.exceptions import BusinessRuleError, ConflictError
 from audit.services import AuditService
 from patient.models import Patient
+from users.models import User
 
 CLAIM_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'
 
 
+# Patients correct these at the desk, where someone can check their documents.
+IDENTITY_FIELDS = ('full_name', 'date_of_birth', 'gender')
+
+
 def normalize_phone(phone):
-    digits = re.sub(r'\D', '', str(phone or ''))
+    """One stored form per number: Bangladeshi numbers as 01XXXXXXXXX, others as +<country code>."""
+    raw = str(phone or '').strip()
+    digits = re.sub(r'\D', '', raw)
+    international = raw.startswith('+')
+    if digits.startswith('00'):
+        digits, international = digits[2:], True
     if digits.startswith('880') and len(digits) > 10:
-        return digits[2:]
+        return '0' + digits[3:].lstrip('0')
+    if international and digits:
+        return f'+{digits}'
+    if len(digits) == 10 and digits.startswith('1'):
+        return f'0{digits}'
     return digits
 
 
@@ -53,6 +67,7 @@ class PatientService:
     @transaction.atomic
     def register(actor, **data):
         data.pop('version', None)
+        data['phone'] = normalize_phone(data['phone'])
         reason = data.pop('reason', '')
         is_staff_or_admin = actor.is_superuser or actor.role in ('STAFF', 'ADMIN')
         if not is_staff_or_admin:
@@ -85,6 +100,8 @@ class PatientService:
     def update(actor, patient, **data):
         expected_version = data.pop('version', None)
         reason = data.pop('reason', '')
+        if 'phone' in data:
+            data['phone'] = normalize_phone(data['phone'])
 
         locked = Patient.objects.select_for_update(of=('self',)).get(pk=patient.pk)
         if expected_version is not None and locked.version != expected_version:
@@ -99,6 +116,15 @@ class PatientService:
             locked.user = patient.user
             locked.registered_branch = patient.registered_branch
             return locked
+
+        if not actor.is_superuser and actor.role == User.PATIENT:
+            blocked = [field for field in IDENTITY_FIELDS if field in changes]
+            if blocked:
+                raise BusinessRuleError(
+                    'Your name, date of birth and gender can only be corrected at the reception desk.',
+                    code='identity_locked',
+                    fields=blocked,
+                )
 
         for field, value in data.items():
             setattr(locked, field, value)

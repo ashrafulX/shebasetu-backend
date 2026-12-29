@@ -1,14 +1,15 @@
 from drf_yasg.utils import swagger_auto_schema
 from rest_framework import status
 from rest_framework.decorators import action
-from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 from rest_framework.viewsets import ModelViewSet
 
+from api.filters import PhoneAwareSearchFilter
 from api.pagination import DefaultPagination
-from api.permissions import IsPatient, IsStaff, is_schema_view
+from api.permissions import IsPatient, IsStaff, is_front_desk, is_schema_view
 from appointment.models import Appointment
 from appointment.serializers import ConsultationSerializer
+from audit.mixins import AuditedWritesMixin
 from audit.services import AuditService
 from diagnostic.models import Report
 from diagnostic.serializers import ReportHistorySerializer
@@ -21,11 +22,11 @@ from users.models import User
 # Create your views here.
 
 
-class PatientViewSet(ModelViewSet):
+class PatientViewSet(AuditedWritesMixin, ModelViewSet):
     serializer_class = PatientSerializer
     permission_classes = [PatientPermission]
     pagination_class = DefaultPagination
-    filter_backends = [SearchFilter]
+    filter_backends = [PhoneAwareSearchFilter]
     search_fields = ['full_name', 'phone']
 
     def get_queryset(self):
@@ -74,6 +75,7 @@ class PatientViewSet(ModelViewSet):
     @action(detail=True, methods=['get'])
     def history(self, request, pk=None):
         patient = self.get_object()
+        front_desk = is_front_desk(request.user)
         if request.user.pk != patient.user_id:
             AuditService.record(
                 request.user,
@@ -107,11 +109,13 @@ class PatientViewSet(ModelViewSet):
                     'reason': appt.reason,
                     'consultation': (
                         ConsultationSerializer(appt.consultation).data
-                        if getattr(appt, 'consultation', None) is not None
+                        if not front_desk and getattr(appt, 'consultation', None) is not None
                         else None
                     ),
                 }
                 for appt in appointments
             ],
-            'reports': ReportHistorySerializer(reports, many=True).data,
+            'reports': ReportHistorySerializer(
+                reports, many=True, context={'hide_results': front_desk},
+            ).data,
         })

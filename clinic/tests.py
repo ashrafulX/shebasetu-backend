@@ -68,7 +68,7 @@ class ClinicAPITests(APITestCase):
         self.assertEqual(duplicates, [], f'Duplicate SQL queries detected: {duplicates}')
 
     def test_public_can_list_clinics_with_doctor_count(self):
-        response = self.client.get('/api/v1/clinics/')
+        response = self.client.get('/api/clinics/')
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         results = response.data['results']
         self.assertEqual(len(results), 1)
@@ -77,7 +77,7 @@ class ClinicAPITests(APITestCase):
 
     def test_non_admin_cannot_create_clinic(self):
         self.client.force_authenticate(user=self.patient_user)
-        response = self.client.post('/api/v1/clinics/', {
+        response = self.client.post('/api/clinics/', {
             'name': 'SebaSetu Uttara',
             'code': 'UTR',
             'address': 'Sector 7, Uttara',
@@ -87,7 +87,7 @@ class ClinicAPITests(APITestCase):
 
     def test_admin_can_create_clinic_and_doctor_under_clinic(self):
         self.client.force_authenticate(user=self.admin)
-        clinic_res = self.client.post('/api/v1/clinics/', {
+        clinic_res = self.client.post('/api/clinics/', {
             'name': 'SebaSetu Uttara',
             'code': 'UTR',
             'address': 'Sector 7, Uttara',
@@ -102,7 +102,7 @@ class ClinicAPITests(APITestCase):
             first_name='Nasrin',
             last_name='Sultana',
         )
-        doc_res = self.client.post('/api/v1/doctors/', {
+        doc_res = self.client.post('/api/doctors/', {
             'user': doc_user.id,
             'clinic': clinic_res.data['id'],
             'specialty': 'Medicine',
@@ -120,7 +120,7 @@ class ClinicAPITests(APITestCase):
             clinic=other_clinic, name='Other', code='OBR', address='Dhaka', phone='01700000903',
         )
         self.client.force_authenticate(user=self.admin)
-        doctor_url = f'/api/v1/doctors/{self.doctor.id}/'
+        doctor_url = f'/api/doctors/{self.doctor.id}/'
 
         self.assertEqual(self.client.patch(doctor_url, {'branch': other.id}).status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(self.client.patch(doctor_url, {'branch': own.id}).status_code, status.HTTP_200_OK)
@@ -128,7 +128,7 @@ class ClinicAPITests(APITestCase):
             self.client.patch(doctor_url, {'clinic': other_clinic.id}).status_code, status.HTTP_400_BAD_REQUEST,
         )
         self.assertEqual(
-            self.client.patch(f'/api/v1/branches/{own.id}/', {'clinic': other_clinic.id}).status_code,
+            self.client.patch(f'/api/branches/{own.id}/', {'clinic': other_clinic.id}).status_code,
             status.HTTP_400_BAD_REQUEST,
         )
 
@@ -139,7 +139,7 @@ class ClinicAPITests(APITestCase):
             'user': new_user.id, 'clinic': other_clinic.id, 'branch': other.id,
             'specialty': 'ENT', 'qualification': 'MBBS', 'consultation_fee': '500.00',
         }
-        nested_url = f'/api/v1/clinics/{self.clinic.id}/doctors/'
+        nested_url = f'/api/clinics/{self.clinic.id}/doctors/'
         self.assertEqual(self.client.post(nested_url, payload).status_code, status.HTTP_400_BAD_REQUEST)
         payload['branch'] = own.id
         self.assertEqual(self.client.post(nested_url, payload).status_code, status.HTTP_201_CREATED)
@@ -165,14 +165,14 @@ class ClinicAPITests(APITestCase):
             consultation_fee='900.00',
         )
 
-        res = self.client.get(f'/api/v1/clinics/{self.clinic.id}/doctors/')
+        res = self.client.get(f'/api/clinics/{self.clinic.id}/doctors/')
         self.assertEqual(res.status_code, status.HTTP_200_OK)
         self.assertEqual(len(res.data['results']), 1)
         self.assertEqual(res.data['results'][0]['id'], self.doctor.id)
 
     def test_create_schedule_rejects_overlap_with_409(self):
         self.client.force_authenticate(user=self.admin)
-        res = self.client.post('/api/v1/schedules/', {
+        res = self.client.post('/api/schedules/', {
             'doctor': self.doctor.id,
             'weekday': 0,
             'start_time': '18:00:00',
@@ -185,7 +185,7 @@ class ClinicAPITests(APITestCase):
 
     def test_create_schedule_rejects_end_before_start(self):
         self.client.force_authenticate(user=self.admin)
-        res = self.client.post('/api/v1/schedules/', {
+        res = self.client.post('/api/schedules/', {
             'doctor': self.doctor.id,
             'weekday': 2,
             'start_time': '22:00:00',
@@ -196,7 +196,7 @@ class ClinicAPITests(APITestCase):
 
     def test_create_non_overlapping_schedule_same_day_succeeds(self):
         self.client.force_authenticate(user=self.admin)
-        res = self.client.post('/api/v1/schedules/', {
+        res = self.client.post('/api/schedules/', {
             'doctor': self.doctor.id,
             'weekday': 0,
             'start_time': '10:00:00',
@@ -208,7 +208,7 @@ class ClinicAPITests(APITestCase):
 
     def test_doctor_slots_returns_serial_grid_for_4pm_to_10pm(self):
         target_monday = next_weekday(0)
-        res = self.client.get(f'/api/v1/doctors/{self.doctor.id}/slots/?date={target_monday.isoformat()}')
+        res = self.client.get(f'/api/doctors/{self.doctor.id}/slots/?date={target_monday.isoformat()}')
         self.assertEqual(res.status_code, status.HTTP_200_OK)
         self.assertEqual(len(res.data), 1)
         slots = res.data[0]['slots']
@@ -249,26 +249,26 @@ class ClinicAPITests(APITestCase):
             )
 
         with CaptureQueriesContext(connection) as ctx:
-            res = self.client.get('/api/v1/clinics/')
+            res = self.client.get('/api/clinics/')
             self.assertEqual(res.status_code, status.HTTP_200_OK)
         self.assertLessEqual(len(ctx), 2)
         self.assertNoDuplicateQueries(ctx)
 
         with CaptureQueriesContext(connection) as ctx:
-            res = self.client.get('/api/v1/doctors/')
+            res = self.client.get('/api/doctors/')
             self.assertEqual(res.status_code, status.HTTP_200_OK)
         self.assertLessEqual(len(ctx), 3)
         self.assertNoDuplicateQueries(ctx)
 
         with CaptureQueriesContext(connection) as ctx:
-            res = self.client.get('/api/v1/schedules/')
+            res = self.client.get('/api/schedules/')
             self.assertEqual(res.status_code, status.HTTP_200_OK)
         self.assertLessEqual(len(ctx), 2)
         self.assertNoDuplicateQueries(ctx)
 
         target_monday = next_weekday(0)
         with CaptureQueriesContext(connection) as ctx:
-            res = self.client.get(f'/api/v1/doctors/{self.doctor.id}/slots/?date={target_monday.isoformat()}')
+            res = self.client.get(f'/api/doctors/{self.doctor.id}/slots/?date={target_monday.isoformat()}')
             self.assertEqual(res.status_code, status.HTTP_200_OK)
         self.assertLessEqual(len(ctx), 4)
         self.assertNoDuplicateQueries(ctx)
@@ -282,7 +282,7 @@ class ClinicAPITests(APITestCase):
             slot_minutes=30,
         )
         self.client.force_authenticate(user=self.admin)
-        res = self.client.patch(f'/api/v1/schedules/{morning.id}/', {
+        res = self.client.patch(f'/api/schedules/{morning.id}/', {
             'start_time': '15:00:00',
             'end_time': '17:00:00',
         })

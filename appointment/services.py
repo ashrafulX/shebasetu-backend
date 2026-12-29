@@ -6,14 +6,17 @@ from django.http import Http404
 from django.utils import timezone
 
 from api.exceptions import BusinessRuleError, ConflictError
-from appointment.models import Appointment, Consultation
+from api.permissions import can_use_branch
+from appointment.models import Appointment, Consultation, ConsultationRevision
 from audit.services import AuditService
-from clinic.models import DoctorSchedule
+from clinic.models import DoctorLeave, DoctorSchedule
 from clinic.services import SlotService, lock_doctor
+from patient.models import Patient
 from users.models import User
 
 BOOKING_HORIZON_DAYS = 30
 MAX_MISSED_CALLS = 3
+MAX_UPCOMING_BOOKINGS = 5
 
 
 class AppointmentService:
@@ -69,6 +72,17 @@ class AppointmentService:
             raise Http404('Appointment not found.')
 
     @staticmethod
+    def _check_access(actor, appointment):
+        """404 unless the actor may handle this appointment. Returns whether they act as staff."""
+        if actor.is_superuser or actor.role in (User.STAFF, User.ADMIN):
+            if not can_use_branch(actor, appointment.branch_id):
+                raise Http404('Appointment not found.')
+            return True
+        if actor.id not in (appointment.patient.user_id, appointment.doctor.user_id):
+            raise Http404('Appointment not found.')
+        return False
+
+    @staticmethod
     def _move(appointment, new_status, **fields):
         allowed = Appointment.TRANSITIONS.get(appointment.status, set())
         if new_status not in allowed:
@@ -114,7 +128,14 @@ class AppointmentService:
                 code='different_doctor',
             )
 
-        if not schedule.is_active or not doctor.is_active or not doctor.clinic.is_active or not doctor.user.is_active:
+        branch_closed = doctor.branch is not None and not doctor.branch.is_active
+        if (
+            branch_closed
+            or not schedule.is_active
+            or not doctor.is_active
+            or not doctor.clinic.is_active
+            or not doctor.user.is_active
+        ):
             raise ConflictError('This chamber session is currently unavailable.', code='session_closed')
 
         if target_date.weekday() != schedule.weekday:
@@ -163,6 +184,19 @@ class AppointmentService:
     @transaction.atomic
     def book(actor, patient, schedule_id, target_date, start_time, reason=''):
         doctor, schedule, slot = AppointmentService._claim_slot(schedule_id, target_date, start_time)
+        if actor and not can_use_branch(actor, doctor.branch_id):
+            raise BusinessRuleError('This doctor sits at another branch.', code='other_branch')
+        if actor and not actor.is_superuser and actor.role == User.PATIENT:
+            # Locking the patient makes parallel requests for different doctors count each other.
+            Patient.objects.select_for_update(no_key=True).get(pk=patient.pk)
+            upcoming = Appointment.objects.filter(
+                patient=patient, status=Appointment.BOOKED, date__gte=timezone.localdate(),
+            ).count()
+            if upcoming >= MAX_UPCOMING_BOOKINGS:
+                raise BusinessRuleError(
+                    f'You already have {upcoming} upcoming appointments. Cancel one first, or contact reception.',
+                    code='booking_limit',
+                )
         try:
             with transaction.atomic():
                 appointment = Appointment.objects.create(
@@ -198,9 +232,7 @@ class AppointmentService:
     @transaction.atomic
     def cancel(actor, appointment_id, reason=''):
         appointment = AppointmentService._lock_for_update(appointment_id)
-        is_staff_or_admin = actor.is_superuser or actor.role in (User.STAFF, User.ADMIN)
-        if not is_staff_or_admin and appointment.patient.user_id != actor.id and appointment.doctor.user_id != actor.id:
-            raise Http404('Appointment not found.')
+        is_staff_or_admin = AppointmentService._check_access(actor, appointment)
 
         if not is_staff_or_admin:
             if appointment.status not in (Appointment.BOOKED, Appointment.NEEDS_RESCHEDULE):
@@ -231,9 +263,7 @@ class AppointmentService:
     @transaction.atomic
     def reschedule(actor, appointment_id, schedule_id, target_date, start_time):
         appointment = AppointmentService._lock_for_update(appointment_id)
-        is_staff_or_admin = actor.is_superuser or actor.role in (User.STAFF, User.ADMIN)
-        if not is_staff_or_admin and appointment.patient.user_id != actor.id and appointment.doctor.user_id != actor.id:
-            raise Http404('Appointment not found.')
+        AppointmentService._check_access(actor, appointment)
 
         if appointment.status not in (Appointment.BOOKED, Appointment.NEEDS_RESCHEDULE):
             raise ConflictError(
@@ -292,11 +322,23 @@ class AppointmentService:
     @transaction.atomic
     def check_in(actor, appointment_id):
         appointment = AppointmentService._lock_for_update(appointment_id)
+        AppointmentService._check_access(actor, appointment)
         if appointment.date != timezone.localdate():
             raise BusinessRuleError(
                 f'This appointment is for {appointment.date:%d %b %Y}, not today.',
                 code='not_today',
             )
+        # Booked patients were displaced by the leave; this stops missed ones from rejoining an absent doctor's queue.
+        leaves = DoctorLeave.objects.filter(
+            doctor_id=appointment.doctor_id, is_active=True,
+            start_date__lte=appointment.date, end_date__gte=appointment.date,
+        )
+        if any(
+            leave.is_emergency
+            or leave.covers(appointment.date, appointment.start_time, appointment.schedule.slot_minutes)
+            for leave in leaves
+        ):
+            raise ConflictError('The doctor is unavailable today. Please book another day.', code='doctor_unavailable')
         before = appointment.status
         is_late = appointment.status == Appointment.NO_SHOW
         now = timezone.now()
@@ -550,7 +592,8 @@ class QueueService:
 class ConsultationService:
     @staticmethod
     @transaction.atomic
-    def record(actor, appointment_id, diagnosis, prescription='', advice='', follow_up_date=None):
+    def record(actor, appointment_id, version=None, **fields):
+        """Create the notes, or edit them while keeping the previous version. Omitted fields stay as they are."""
         appointment = AppointmentService._lock_for_update(appointment_id)
         if not actor.is_superuser and actor.role == User.DOCTOR and appointment.doctor.user_id != actor.id:
             raise Http404('Appointment not found.')
@@ -560,20 +603,44 @@ class ConsultationService:
                 code='invalid_status',
                 current_status=appointment.status,
             )
-        consultation, created = Consultation.objects.update_or_create(
-            appointment=appointment,
-            defaults={
-                'diagnosis': diagnosis,
-                'prescription': prescription,
-                'advice': advice,
-                'follow_up_date': follow_up_date,
-                'recorded_by': actor,
-            },
+        branch_id = appointment.doctor.branch_id
+        consultation = Consultation.objects.select_for_update().filter(appointment=appointment).first()
+        if consultation is None:
+            consultation = Consultation.objects.create(appointment=appointment, recorded_by=actor, **fields)
+            AuditService.record(actor, 'consultation.recorded', consultation, branch_id=branch_id)
+            return consultation, True
+
+        if version is not None and version != consultation.version:
+            raise ConflictError(
+                'These notes were changed since you opened them. Please reload and try again.',
+                code='version_conflict',
+                current_version=consultation.version,
+            )
+        changed = [name for name, value in fields.items() if getattr(consultation, name) != value]
+        if not changed:
+            return consultation, False
+
+        ConsultationRevision.objects.create(
+            consultation=consultation,
+            version=consultation.version,
+            diagnosis=consultation.diagnosis,
+            prescription=consultation.prescription,
+            advice=consultation.advice,
+            follow_up_date=consultation.follow_up_date,
+            recorded_by_id=consultation.recorded_by_id,
+            recorded_at=consultation.updated_at,
         )
+        for name in changed:
+            setattr(consultation, name, fields[name])
+        consultation.version += 1
+        consultation.recorded_by = actor
+        consultation.save()
+        # Only field names go to the audit log; the clinical text stays in the revision.
         AuditService.record(
             actor,
-            'consultation.recorded' if created else 'consultation.updated',
+            'consultation.updated',
             consultation,
-            branch_id=appointment.doctor.branch_id,
+            changes={'version': [consultation.version - 1, consultation.version], 'fields': sorted(changed)},
+            branch_id=branch_id,
         )
-        return consultation, created
+        return consultation, False
