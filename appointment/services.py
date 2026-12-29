@@ -515,6 +515,23 @@ class QueueService:
                 ),
                 'kind': Notification.INFO,
             })
+        # Patients who are not here yet need this most. One message each, or a late patient gets one on every call.
+        line = [a for a in state['appointments'] if a.pk != appointment.pk and a.pk in state['positions']]
+        line.sort(key=QueueService._sort_key)
+        on_the_way = {f'near:{a.pk}:{a.date}': a for a in line[:2] if a.status == Appointment.BOOKED}
+        told = Notification.objects.filter(key__in=on_the_way).values_list('key', flat=True) if on_the_way else []
+        for key in on_the_way.keys() - set(told):
+            upcoming = on_the_way[key]
+            notifications.append({
+                'patient_id': upcoming.patient_id,
+                'title': 'Your turn is near',
+                'body': (
+                    f'Serial #{appointment.serial} is now with {schedule.doctor.name}. '
+                    f'Your serial is #{upcoming.serial}; please come to the front desk now.'
+                ),
+                'kind': Notification.URGENT,
+                'key': key,
+            })
         NotificationService.notify_many(notifications)
         AuditService.record(
             actor,

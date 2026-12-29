@@ -27,8 +27,9 @@ class NotificationViewSet(ReadOnlyModelViewSet):
         if is_schema_view(self):
             return Notification.objects.none()
         user = self.request.user
-        # Admins may look through everything, but only mark or count their own.
-        if self.action in ('list', 'retrieve') and (user.is_superuser or user.role == User.ADMIN):
+        # Admins may look through everything, but only mark or count their own. ?mine=true lists only their own.
+        everything = self.action in ('list', 'retrieve') and self.request.query_params.get('mine') != 'true'
+        if everything and (user.is_superuser or user.role == User.ADMIN):
             return Notification.objects.all()
         return Notification.objects.filter(Q(patient__user=user) | Q(user=user))
 

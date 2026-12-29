@@ -562,6 +562,22 @@ class QueueAPITests(APITestCase):
         self.assertLessEqual(len(ctx), 2)
         self.assertNoDuplicateQueries(ctx)
 
+    def test_patients_two_serials_away_are_told_once_even_before_they_arrive(self):
+        self.client.force_authenticate(user=self.staff)
+        self.client.post(f'/api/appointments/{self.appts_a[0].id}/check_in/')
+
+        def titles(index):
+            return list(self.patients_a[index][1].notifications.values_list('title', flat=True))
+
+        # Serials 2 and 3 are booked but not at the hospital yet
+        self.client.force_authenticate(user=self.doc_a_user)
+        for _ in range(2):
+            self.client.post(f'/api/queues/{self.sched_a.id}/call_next/')
+            self.client.post(f'/api/appointments/{self.appts_a[0].id}/skip/')
+        self.assertEqual(titles(0).count('It is your turn'), 2)
+        for index in (1, 2):
+            self.assertEqual(titles(index).count('Your turn is near'), 1)
+
     def test_skip_requeues_absent_patient_and_marks_no_show_after_three_misses(self):
         self.client.force_authenticate(user=self.staff)
         for appt in self.appts_a[:2]:

@@ -145,6 +145,14 @@ class DoctorUnavailabilityAndNotificationTests(APITestCase):
         duplicates = [sql for sql in set(sql_list) if sql_list.count(sql) > 1]
         self.assertEqual(duplicates, [], f'Duplicate SQL queries detected: {duplicates}')
 
+    def test_admin_can_list_only_their_own_notifications(self):
+        Notification.objects.create(user=self.staff, title='For staff', body='x')
+        Notification.objects.create(user=self.admin, title='For admin', body='x')
+        self.client.force_authenticate(user=self.admin)
+        self.assertEqual(self.client.get('/api/notifications/').data['count'], 2)
+        mine = self.client.get('/api/notifications/?mine=true').data
+        self.assertEqual([n['title'] for n in mine['results']], ['For admin'])
+
     def test_doctor_marking_unavailable_notifies_all_affected_patients_and_blocks_slots(self):
         self.client.force_authenticate(user=self.doc_a_user)
         with CaptureQueriesContext(connection) as ctx:
