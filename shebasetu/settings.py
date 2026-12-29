@@ -116,11 +116,12 @@ TEMPLATES = [
 WSGI_APPLICATION = 'shebasetu.wsgi.application'
 
 # FRONTEND_URL is the address of the deployed frontend; separate several with commas.
-CORS_ALLOWED_ORIGINS = [
+CORS_ALLOWED_ORIGINS = list(dict.fromkeys([
     'http://localhost:5173',
     'http://127.0.0.1:5173',
+    'https://shebasetu-frontend.vercel.app',
     *(url.strip().rstrip('/') for url in config('FRONTEND_URL', default='').split(',') if url.strip()),
-]
+]))
 # Browsers may only send this payment header when it is listed here.
 CORS_ALLOW_HEADERS = (*default_headers, 'idempotency-key')
 
