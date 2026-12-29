@@ -18,6 +18,7 @@ class PatientSerializer(serializers.ModelSerializer):
     )
     version = serializers.IntegerField(required=False)
     reason = serializers.CharField(max_length=300, required=False, allow_blank=True, write_only=True)
+    confirm_new = serializers.BooleanField(required=False, write_only=True)
 
     class Meta:
         model = Patient
@@ -25,7 +26,7 @@ class PatientSerializer(serializers.ModelSerializer):
             'id', 'mrn', 'user_email', 'full_name', 'phone',
             'date_of_birth', 'gender', 'blood_group',
             'allergies', 'address', 'registered_branch', 'registered_branch_name',
-            'version', 'reason', 'created_at',
+            'version', 'reason', 'confirm_new', 'created_at',
         ]
         read_only_fields = ['created_at']
         validators = []

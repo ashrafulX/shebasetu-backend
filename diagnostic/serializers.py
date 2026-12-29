@@ -19,6 +19,7 @@ class TestSerializer(serializers.ModelSerializer):
 
 class ReportHistorySerializer(serializers.ModelSerializer):
     test_name = serializers.CharField(source='item.test.name', read_only=True)
+    branch = serializers.IntegerField(source='item.order.branch_id', read_only=True)
     branch_name = serializers.CharField(source='item.order.branch.name', read_only=True)
     abnormal_count = serializers.SerializerMethodField()
     under_revision = serializers.SerializerMethodField()
@@ -26,7 +27,7 @@ class ReportHistorySerializer(serializers.ModelSerializer):
     class Meta:
         model = Report
         fields = [
-            'id', 'test_name', 'branch_name', 'version_no', 'status',
+            'id', 'test_name', 'branch', 'branch_name', 'version_no', 'status',
             'results', 'remarks', 'abnormal_count', 'under_revision',
             'approved_at', 'released_at',
         ]

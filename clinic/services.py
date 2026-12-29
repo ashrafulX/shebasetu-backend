@@ -37,7 +37,13 @@ class SlotService:
         return slots
 
     @staticmethod
-    def slots(schedule, target_date, taken=None, leaves=None):
+    def end_of(start_time, minutes):
+        """A slot never passes midnight; the last one of the day may end exactly there."""
+        end = datetime.combine(datetime.min, start_time) + timedelta(minutes=minutes)
+        return end.time() if end.date() == datetime.min.date() else time.max
+
+    @staticmethod
+    def slots(schedule, target_date, taken=None, leaves=None, own_visits=()):
         if taken is None:
             from appointment.models import Appointment
             taken = set(
@@ -65,13 +71,18 @@ class SlotService:
                 state = 'doctor_away'
             elif target_date < now.date() or (target_date == now.date() and start <= now.time()):
                 state = 'past'
+            elif any(
+                begin < SlotService.end_of(start, schedule.slot_minutes) and start < end
+                for doctor_id, begin, end in own_visits if doctor_id != schedule.doctor_id
+            ):
+                state = 'own_visit'
             else:
                 state = 'available'
             result.append({'serial': serial, 'start_time': start, 'status': state})
         return result
 
     @staticmethod
-    def day(doctor, target_date):
+    def day(doctor, target_date, own_visits=()):
         from appointment.models import Appointment
 
         schedules = list(
@@ -113,6 +124,7 @@ class SlotService:
                     target_date,
                     taken=taken_by_schedule.get(schedule.id, set()),
                     leaves=leaves,
+                    own_visits=own_visits,
                 ),
             }
             for schedule in schedules

@@ -109,7 +109,13 @@ class DoctorViewSet(AuditedWritesMixin, ModelViewSet):
         query = SlotQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
         doctor = self.get_object()
-        data = SlotService.day(doctor, query.validated_data['date'])
+        target_date = query.validated_data['date']
+        own_visits = ()
+        if request.user.is_authenticated and request.user.role == User.PATIENT:
+            from appointment.services import AppointmentService
+
+            own_visits = AppointmentService.visits_on(target_date, patient__user=request.user)
+        data = SlotService.day(doctor, target_date, own_visits)
         return Response(DaySlotsSerializer(data, many=True).data)
 
 

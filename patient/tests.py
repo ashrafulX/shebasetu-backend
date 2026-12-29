@@ -91,6 +91,28 @@ class PatientAPITests(APITestCase):
         self.assertEqual(res.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(res.data['code'], 'duplicate_patient')
 
+    def test_patient_is_warned_when_the_front_desk_may_already_have_their_record(self):
+        old = Patient.objects.create(
+            full_name='Salma Begam', phone='01733333333', date_of_birth=date(1992, 3, 4), gender='F',
+        )
+        body = {'full_name': 'Salma Begum', 'phone': '+8801733333333', 'date_of_birth': '1992-03-04', 'gender': 'F'}
+        self.client.force_authenticate(user=self.user2)
+        warned = self.client.post('/api/patients/', body)
+        self.assertEqual(warned.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(warned.data['code'], 'possible_duplicate')
+        self.assertNotIn(old.full_name, str(warned.data))
+
+        # A twin on the same phone is another person
+        twin = self.client.post('/api/patients/', {**body, 'confirm_new': True})
+        self.assertEqual(twin.status_code, status.HTTP_201_CREATED)
+
+        # A record that has its own account needs no code, so there is nothing to warn about
+        old.user = self.admin
+        old.save()
+        self.client.force_authenticate(user=self.user1)
+        res = self.client.post('/api/patients/', {**body, 'full_name': 'Selim Uddin'})
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+
     def test_future_date_of_birth_rejected(self):
         self.client.force_authenticate(user=self.user1)
         future = (timezone.localdate() + timedelta(days=5)).isoformat()

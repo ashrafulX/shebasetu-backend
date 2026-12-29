@@ -240,6 +240,45 @@ class AppointmentAPITests(APITestCase):
         self.assertEqual(same_time.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(same_time.data['code'], 'already_booked')
 
+    def test_same_day_visits_to_different_doctors_only_need_different_times(self):
+        self.schedule2.slot_minutes = 45  # 16:00, 16:45, 17:30: crosses the 30 minute slots of the first doctor
+        self.schedule2.save()
+        self.client.force_authenticate(user=self.user1)
+        day = self.target_monday.isoformat()
+
+        def book(schedule, start_time):
+            return self.client.post('/api/appointments/', {
+                'schedule': schedule.id, 'date': day, 'start_time': start_time,
+            })
+
+        self.assertEqual(book(self.schedule, '17:00:00').status_code, status.HTTP_201_CREATED)
+        crossing = book(self.schedule2, '16:45:00')
+        self.assertEqual(crossing.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(crossing.data['code'], 'already_booked')
+
+        # The times this patient cannot use are marked, for this patient only
+        def busy():
+            res = self.client.get(f'/api/doctors/{self.doctor2.id}/slots/?date={day}')
+            return [f"{s['start_time']}"[:5] for s in res.data[0]['slots'] if s['status'] == 'own_visit']
+
+        self.assertEqual(busy(), ['16:45'])
+        self.client.force_authenticate(user=self.user2)
+        self.assertEqual(busy(), [])
+        self.client.force_authenticate(user=None)
+        self.assertEqual(busy(), [])
+
+        self.client.force_authenticate(user=self.user1)
+        second = book(self.schedule2, '17:30:00')  # right after the first visit ends
+        self.assertEqual(second.status_code, status.HTTP_201_CREATED)
+        moved = self.client.post(f"/api/appointments/{second.data['id']}/reschedule/", {
+            'schedule': self.schedule2.id, 'date': day, 'start_time': '16:45:00',
+        })
+        self.assertEqual(moved.status_code, status.HTTP_409_CONFLICT)
+        moved = self.client.post(f"/api/appointments/{second.data['id']}/reschedule/", {
+            'schedule': self.schedule2.id, 'date': day, 'start_time': '18:15:00',
+        })
+        self.assertEqual(moved.status_code, status.HTTP_200_OK)
+
     def test_cancel_frees_slot_and_allows_rebooking(self):
         self.client.force_authenticate(user=self.user1)
         booked = self.client.post('/api/appointments/', {

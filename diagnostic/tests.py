@@ -466,6 +466,7 @@ class DiagnosticAndBranchTests(APITestCase):
         self.assertEqual(len(history_res.data['reports']), 2)
         self.assertEqual(len(history_res.data['appointments']), 1)
         self.assertEqual({r['branch_name'] for r in history_res.data['reports']}, {'Dhanmondi', 'Uttara'})
+        self.assertEqual({r['branch'] for r in history_res.data['reports']}, {self.dhanmondi.id, self.uttara.id})
 
         self.client.force_authenticate(user=self.doc_user)
         doc_history = self.client.get(f'/api/patients/{self.patient.id}/history/')

@@ -32,14 +32,15 @@ class AppointmentService:
             'patient_id' in text and 'doctor_id' in text and 'date' in text
         ):
             return ConflictError(
-                'You already have an active appointment with this doctor on this date.',
+                'There is already an appointment with this doctor on this day. '
+                'Another doctor can be booked for the same day at a different time.',
                 code='already_booked',
             )
         if 'patient_not_in_two_places' in text or (
             'patient_id' in text and 'date' in text and 'start_time' in text
         ):
             return ConflictError(
-                'You already have another appointment at this exact date and time.',
+                'There is already another appointment at this time. Please choose a different time.',
                 code='already_booked',
             )
         return ConflictError(
@@ -102,6 +103,30 @@ class AppointmentService:
         except IntegrityError as err:
             raise AppointmentService._explain_integrity_error(err)
         return appointment
+
+    @staticmethod
+    def visits_on(target_date, **patient):
+        """Open visits of one patient on a day, as (doctor, start, end)."""
+        rows = Appointment.objects.filter(
+            date=target_date,
+            status__in=(Appointment.BOOKED, Appointment.CHECKED_IN, Appointment.IN_CONSULTATION),
+            **patient,
+        ).values_list('doctor_id', 'start_time', 'schedule__slot_minutes')
+        return [(doctor_id, start, SlotService.end_of(start, minutes)) for doctor_id, start, minutes in rows]
+
+    @staticmethod
+    def _check_other_visits(patient_id, schedule, target_date, start_time):
+        """Different doctors on one day are fine, as long as the times do not cross."""
+        # Locking the patient makes parallel requests for different doctors see each other.
+        Patient.objects.select_for_update(no_key=True).get(pk=patient_id)
+        end_time = SlotService.end_of(start_time, schedule.slot_minutes)
+        for doctor_id, start, end in AppointmentService.visits_on(target_date, patient_id=patient_id):
+            if doctor_id != schedule.doctor_id and start < end_time and start_time < end:
+                raise ConflictError(
+                    f'There is already another appointment at {f"{start:%I:%M %p}".lstrip("0")} on this day. '
+                    'Please choose a different time.',
+                    code='already_booked',
+                )
 
     @staticmethod
     def _claim_slot(schedule_id, target_date, start_time, locked_doctor=None):
@@ -186,9 +211,8 @@ class AppointmentService:
         doctor, schedule, slot = AppointmentService._claim_slot(schedule_id, target_date, start_time)
         if actor and not can_use_branch(actor, doctor.branch_id):
             raise BusinessRuleError('This doctor sits at another branch.', code='other_branch')
+        AppointmentService._check_other_visits(patient.pk, schedule, target_date, start_time)
         if actor and not actor.is_superuser and actor.role == User.PATIENT:
-            # Locking the patient makes parallel requests for different doctors count each other.
-            Patient.objects.select_for_update(no_key=True).get(pk=patient.pk)
             upcoming = Appointment.objects.filter(
                 patient=patient, status=Appointment.BOOKED, date__gte=timezone.localdate(),
             ).count()
@@ -275,6 +299,7 @@ class AppointmentService:
         doctor, schedule, slot = AppointmentService._claim_slot(
             schedule_id, target_date, start_time, locked_doctor=appointment.doctor,
         )
+        AppointmentService._check_other_visits(appointment.patient_id, schedule, target_date, start_time)
         before = f'{appointment.date} {appointment.start_time:%H:%M}'
         appointment.schedule = schedule
         appointment.branch_id = doctor.branch_id

@@ -69,12 +69,23 @@ class PatientService:
         data.pop('version', None)
         data['phone'] = normalize_phone(data['phone'])
         reason = data.pop('reason', '')
+        confirmed = data.pop('confirm_new', False)
         is_staff_or_admin = actor.is_superuser or actor.role in ('STAFF', 'ADMIN')
         if not is_staff_or_admin:
             if Patient.objects.filter(user=actor).exists():
                 raise ConflictError(
                     'Patient profile already exists for this user.',
                     code='patient_exists',
+                )
+            # The front desk may have spelled the name differently. Twins can share both, so it is only a warning.
+            if not confirmed and (
+                Patient.objects.filter(phone=data['phone'], date_of_birth=data['date_of_birth'], user__isnull=True)
+                .exclude(full_name__iexact=data['full_name'])
+                .exists()
+            ):
+                raise ConflictError(
+                    'The hospital may already have a record with this mobile number and date of birth.',
+                    code='possible_duplicate',
                 )
             data['user'] = actor
         elif not data.get('registered_branch') and getattr(actor, 'branch_id', None):
@@ -100,6 +111,7 @@ class PatientService:
     def update(actor, patient, **data):
         expected_version = data.pop('version', None)
         reason = data.pop('reason', '')
+        data.pop('confirm_new', None)
         if 'phone' in data:
             data['phone'] = normalize_phone(data['phone'])
 
