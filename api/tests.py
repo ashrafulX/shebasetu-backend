@@ -348,7 +348,7 @@ class BackendHardeningTests(APITestCase):
         self.assertEqual(pat_obj.user_id, self.unclaimed_user.id)
         self.assertEqual(pat_obj.claim_code_hash, '')
 
-    def test_realtime_etag_304_and_sse_streams(self):
+    def test_live_polling_supports_etag_304(self):
         appt = Appointment.objects.create(
             patient=self.patient,
             doctor=self.doctor,
@@ -372,15 +372,9 @@ class BackendHardeningTests(APITestCase):
         )
         self.assertEqual(disp_304.status_code, status.HTTP_304_NOT_MODIFIED)
 
-        # Public SSE stream emits queue event without patient name
-        sse_pub = self.client.get(f'/api/v1/queues/{self.sched_today.id}/stream/?once=1')
-        self.assertEqual(sse_pub.status_code, status.HTTP_200_OK)
-        self.assertIn('text/event-stream', sse_pub['Content-Type'])
-        pub_body = b''.join(sse_pub.streaming_content).decode('utf-8')
-        self.assertIn('event: queue', pub_body)
-        self.assertNotIn('Arif Mia', pub_body)
+        self.assertNotIn('Arif Mia', disp1.content.decode())
 
-        # Patient live ETag + authenticated SSE stream
+        # Patient live view supports ETag too
         self.client.force_authenticate(user=self.patient_user)
         live1 = self.client.get(f'/api/v1/appointments/{appt.id}/live/')
         self.assertEqual(live1.status_code, status.HTTP_200_OK)
@@ -389,12 +383,6 @@ class BackendHardeningTests(APITestCase):
             HTTP_IF_NONE_MATCH=live1['ETag'],
         )
         self.assertEqual(live_304.status_code, status.HTTP_304_NOT_MODIFIED)
-
-        sse_priv = self.client.get(f'/api/v1/appointments/{appt.id}/stream/?once=1')
-        self.assertEqual(sse_priv.status_code, status.HTTP_200_OK)
-        priv_body = b''.join(sse_priv.streaming_content).decode('utf-8')
-        self.assertIn('event: appointment', priv_body)
-        self.assertIn('"my_serial": 1', priv_body)
 
     def test_outbox_retry_and_scheduled_jobs_idempotency(self):
         from notification.models import OutboxMessage

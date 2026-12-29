@@ -1,4 +1,5 @@
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.db.models import F, Q
@@ -44,6 +45,11 @@ class Branch(models.Model):
     def __str__(self):
         return f'{self.name} ({self.clinic.name})'
 
+    def clean(self):
+        super().clean()
+        if self.pk and self.doctors.exclude(clinic_id=self.clinic_id).exists():
+            raise ValidationError({'clinic': 'This branch has doctors, so it cannot move to another clinic.'})
+
 
 class Doctor(models.Model):
     user = models.OneToOneField(
@@ -83,6 +89,11 @@ class Doctor(models.Model):
     def name(self):
         full_name = self.user.get_full_name().strip()
         return f'Dr. {full_name or self.user.email}'
+
+    def clean(self):
+        super().clean()
+        if self.branch_id and self.branch.clinic_id != self.clinic_id:
+            raise ValidationError({'branch': 'This branch does not belong to the selected clinic.'})
 
 
 class DoctorSchedule(models.Model):

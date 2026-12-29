@@ -1,25 +1,16 @@
 from datetime import timedelta
-from decimal import Decimal
 
-from django.db.models import Avg, Count, DecimalField, DurationField, ExpressionWrapper, F, Q, Sum
-from django.db.models.functions import Coalesce, TruncDate
+from django.db.models import Avg, Count, DurationField, ExpressionWrapper, F, Q, Sum
+from django.db.models.functions import TruncDate
 from django.utils import timezone
 
 from appointment.models import Appointment
 from billing.models import Invoice, Transaction
+from billing.services import ZERO, BillingService, money_sum
 from clinic.models import Branch, Doctor, DoctorLeave, DoctorSchedule
 from clinic.services import SlotService
 from diagnostic.models import Report, TestOrder, TestOrderItem
 from patient.models import Patient
-
-ZERO = Decimal('0.00')
-MONEY = DecimalField(max_digits=14, decimal_places=2)
-
-
-def _money_sum(expr, condition=None):
-    if condition is not None:
-        return Coalesce(Sum(expr, filter=condition), ZERO, output_field=MONEY)
-    return Coalesce(Sum(expr), ZERO, output_field=MONEY)
 
 
 def _format_money(value):
@@ -215,7 +206,7 @@ class AnalyticsService:
             )
         }
         billed_map = dict(
-            inv_qs.order_by().values_list('appointment__doctor_id').annotate(billed=_money_sum('total'))
+            inv_qs.order_by().values_list('appointment__doctor_id').annotate(billed=money_sum('total'))
         )
 
         # Group schedules & precomputed slot times by doctor and weekday
@@ -376,7 +367,7 @@ class AnalyticsService:
             for row in items_period_qs.exclude(status=TestOrderItem.CANCELLED)
             .order_by()
             .values('test__code', 'test__name', 'test__category')
-            .annotate(count=Count('id'), revenue=_money_sum('price'))
+            .annotate(count=Count('id'), revenue=money_sum('price'))
             .order_by('-count', 'test__name')[:10]
         ]
 
@@ -411,13 +402,10 @@ class AnalyticsService:
         diag_branch_rows=None,
     ):
         branches_qs = Branch.objects.filter(is_active=True).select_related('clinic')
-        invoices_qs = Invoice.objects.filter(created_at__date__range=(start, end))
-        tx_qs = AnalyticsService._transactions_qs(start, end, branch_id)
         appointments_qs = AnalyticsService._appointments_qs(start, end, branch_id)
         reports_qs = Report.objects.filter(approved_at__date__range=(start, end))
         if branch_id:
             branches_qs = branches_qs.filter(pk=branch_id)
-            invoices_qs = invoices_qs.filter(branch_id=branch_id)
             reports_qs = reports_qs.filter(item__order__branch_id=branch_id)
 
         branches_list = list(branches_qs)
@@ -455,70 +443,15 @@ class AnalyticsService:
             .annotate(released=Count('item_id', distinct=True))
         )
 
-        net_paid_expr = F('paid') - F('refunded')
-        due_expr = F('total') - net_paid_expr
-        refund_due_expr = net_paid_expr - F('total')
-        inv_rows = list(
-            invoices_qs.order_by().values('branch_id').annotate(
-                invoice_count=Count('id'),
-                billed_subtotal=_money_sum('subtotal'),
-                total_discount=_money_sum('discount'),
-                billed_total=_money_sum('total'),
-                consultation_billed=_money_sum('total', Q(appointment__isnull=False)),
-                diagnostic_billed=_money_sum('total', Q(test_order__isnull=False)),
-                outstanding_due=_money_sum(due_expr, Q(total__gt=net_paid_expr)),
-                refund_due=_money_sum(refund_due_expr, Q(total__lt=net_paid_expr)),
-            )
-        )
-        inv_map = {r['branch_id']: r for r in inv_rows}
-
-        pay_q = Q(type=Transaction.PAYMENT)
-        ref_q = Q(type=Transaction.REFUND)
-        tx_rows = list(
-            tx_qs.order_by().values('branch_id').annotate(
-                collected=_money_sum('amount', pay_q),
-                refunded=_money_sum('amount', ref_q),
-                cash_net=_money_sum('amount', pay_q & Q(method='CASH')) - _money_sum('amount', ref_q & Q(method='CASH')),
-                card_net=_money_sum('amount', pay_q & Q(method='CARD')) - _money_sum('amount', ref_q & Q(method='CARD')),
-                mobile_net=(
-                    _money_sum('amount', pay_q & Q(method='MOBILE'))
-                    - _money_sum('amount', ref_q & Q(method='MOBILE'))
-                ),
-            )
-        )
-        tx_map = {r['branch_id']: r for r in tx_rows}
-
-        collected_total = sum((r['collected'] for r in tx_rows), ZERO)
-        refunded_total = sum((r['refunded'] for r in tx_rows), ZERO)
-        finance = {
-            'totals': {
-                'invoice_count': sum(r['invoice_count'] for r in inv_rows),
-                'billed_subtotal': _format_money(sum((r['billed_subtotal'] for r in inv_rows), ZERO)),
-                'total_discount': _format_money(sum((r['total_discount'] for r in inv_rows), ZERO)),
-                'billed_total': _format_money(sum((r['billed_total'] for r in inv_rows), ZERO)),
-                'consultation_billed': _format_money(sum((r['consultation_billed'] for r in inv_rows), ZERO)),
-                'diagnostic_billed': _format_money(sum((r['diagnostic_billed'] for r in inv_rows), ZERO)),
-                'collected': _format_money(collected_total),
-                'refunded': _format_money(refunded_total),
-                'net_revenue': _format_money(collected_total - refunded_total),
-                'outstanding_due': _format_money(sum((r['outstanding_due'] for r in inv_rows), ZERO)),
-                'refund_due': _format_money(sum((r['refund_due'] for r in inv_rows), ZERO)),
-            },
-            'by_method': {
-                'CASH': _format_money(sum((r['cash_net'] for r in tx_rows), ZERO)),
-                'CARD': _format_money(sum((r['card_net'] for r in tx_rows), ZERO)),
-                'MOBILE': _format_money(sum((r['mobile_net'] for r in tx_rows), ZERO)),
-            },
-        }
+        report = BillingService.financial_report(start, end, branch_id)
+        finance = {'totals': report['totals'], 'by_method': report['by_method']}
+        money_map = {row['branch_id']: row for row in report['by_branch']}
 
         branches = []
         for branch in branches_list:
             ap = appt_map.get(branch.pk, {})
             dg = diag_map.get(branch.pk, {})
-            inv = inv_map.get(branch.pk, {})
-            tx = tx_map.get(branch.pk, {})
-            b_collected = tx.get('collected', ZERO)
-            b_refunded = tx.get('refunded', ZERO)
+            money = money_map.get(branch.pk, {})
             branches.append({
                 'id': branch.pk,
                 'name': branch.name,
@@ -532,13 +465,13 @@ class AnalyticsService:
                 'tests_ordered': dg.get('items_ordered', 0),
                 'reports_released': rep_map.get(branch.pk, 0),
                 'overdue_samples': dg.get('overdue', 0),
-                'billed_total': _format_money(inv.get('billed_total', ZERO)),
-                'total_discount': _format_money(inv.get('total_discount', ZERO)),
-                'collected': _format_money(b_collected),
-                'refunded': _format_money(b_refunded),
-                'net_revenue': _format_money(b_collected - b_refunded),
-                'outstanding_due': _format_money(inv.get('outstanding_due', ZERO)),
-                'refund_due': _format_money(inv.get('refund_due', ZERO)),
+                'billed_total': money.get('billed_total', '0.00'),
+                'total_discount': money.get('total_discount', '0.00'),
+                'collected': money.get('collected', '0.00'),
+                'refunded': money.get('refunded', '0.00'),
+                'net_revenue': money.get('net_revenue', '0.00'),
+                'outstanding_due': money.get('outstanding_due', '0.00'),
+                'refund_due': money.get('refund_due', '0.00'),
             })
 
         return finance, branches

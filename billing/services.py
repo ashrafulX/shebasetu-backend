@@ -15,7 +15,7 @@ ZERO = Decimal('0.00')
 MONEY = DecimalField(max_digits=14, decimal_places=2)
 
 
-def _money_sum(expr, condition=None):
+def money_sum(expr, condition=None):
     if condition is not None:
         return Coalesce(Sum(expr, filter=condition), ZERO, output_field=MONEY)
     return Coalesce(Sum(expr), ZERO, output_field=MONEY)
@@ -226,47 +226,37 @@ class BillingService:
         due_expr = F('total') - net_paid_expr
         refund_due_expr = net_paid_expr - F('total')
 
-        inv_agg = invoices.aggregate(
-            invoice_count=Count('id'),
-            billed_subtotal=_money_sum('subtotal'),
-            total_discount=_money_sum('discount'),
-            billed_total=_money_sum('total'),
-            consultation_billed=_money_sum('total', Q(appointment__isnull=False)),
-            diagnostic_billed=_money_sum('total', Q(test_order__isnull=False)),
-            outstanding_due=_money_sum(due_expr, Q(total__gt=net_paid_expr)),
-            refund_due=_money_sum(refund_due_expr, Q(total__lt=net_paid_expr)),
-        )
-
         pay_q = Q(type=Transaction.PAYMENT)
         ref_q = Q(type=Transaction.REFUND)
-        tx_agg = txs.aggregate(
-            collected=_money_sum('amount', pay_q),
-            refunded=_money_sum('amount', ref_q),
-            cash_net=_money_sum('amount', pay_q & Q(method='CASH')) - _money_sum('amount', ref_q & Q(method='CASH')),
-            card_net=_money_sum('amount', pay_q & Q(method='CARD')) - _money_sum('amount', ref_q & Q(method='CARD')),
-            mobile_net=(
-                _money_sum('amount', pay_q & Q(method='MOBILE'))
-                - _money_sum('amount', ref_q & Q(method='MOBILE'))
-            ),
-        )
 
-        branch_inv_rows = (
+        def net_by_method(method):
+            by_method = Q(method=method)
+            return money_sum('amount', pay_q & by_method) - money_sum('amount', ref_q & by_method)
+
+        # Grouped by branch once; the overall totals are the sum of these rows.
+        branch_inv_rows = list(
             invoices.order_by()
             .values('branch_id', 'branch__name')
             .annotate(
                 invoice_count=Count('id'),
-                billed_total=_money_sum('total'),
-                total_discount=_money_sum('discount'),
-                outstanding_due=_money_sum(due_expr, Q(total__gt=net_paid_expr)),
-                refund_due=_money_sum(refund_due_expr, Q(total__lt=net_paid_expr)),
+                billed_subtotal=money_sum('subtotal'),
+                total_discount=money_sum('discount'),
+                billed_total=money_sum('total'),
+                consultation_billed=money_sum('total', Q(appointment__isnull=False)),
+                diagnostic_billed=money_sum('total', Q(test_order__isnull=False)),
+                outstanding_due=money_sum(due_expr, Q(total__gt=net_paid_expr)),
+                refund_due=money_sum(refund_due_expr, Q(total__lt=net_paid_expr)),
             )
         )
-        branch_tx_rows = (
+        branch_tx_rows = list(
             txs.order_by()
             .values('branch_id', 'branch__name')
             .annotate(
-                collected=_money_sum('amount', pay_q),
-                refunded=_money_sum('amount', ref_q),
+                collected=money_sum('amount', pay_q),
+                refunded=money_sum('amount', ref_q),
+                cash_net=net_by_method('CASH'),
+                card_net=net_by_method('CARD'),
+                mobile_net=net_by_method('MOBILE'),
             )
         )
 
@@ -304,25 +294,29 @@ class BillingService:
             entry['refunded'] = f"{row['refunded']:.2f}"
             entry['net_revenue'] = f'{net:.2f}'
 
-        net_revenue = tx_agg['collected'] - tx_agg['refunded']
+        def total(rows, field):
+            return sum((row[field] for row in rows), ZERO)
+
+        collected = total(branch_tx_rows, 'collected')
+        refunded = total(branch_tx_rows, 'refunded')
         return {
             'totals': {
-                'invoice_count': inv_agg['invoice_count'],
-                'billed_subtotal': f"{inv_agg['billed_subtotal']:.2f}",
-                'total_discount': f"{inv_agg['total_discount']:.2f}",
-                'billed_total': f"{inv_agg['billed_total']:.2f}",
-                'consultation_billed': f"{inv_agg['consultation_billed']:.2f}",
-                'diagnostic_billed': f"{inv_agg['diagnostic_billed']:.2f}",
-                'collected': f"{tx_agg['collected']:.2f}",
-                'refunded': f"{tx_agg['refunded']:.2f}",
-                'net_revenue': f'{net_revenue:.2f}',
-                'outstanding_due': f"{inv_agg['outstanding_due']:.2f}",
-                'refund_due': f"{inv_agg['refund_due']:.2f}",
+                'invoice_count': sum(row['invoice_count'] for row in branch_inv_rows),
+                'billed_subtotal': f"{total(branch_inv_rows, 'billed_subtotal'):.2f}",
+                'total_discount': f"{total(branch_inv_rows, 'total_discount'):.2f}",
+                'billed_total': f"{total(branch_inv_rows, 'billed_total'):.2f}",
+                'consultation_billed': f"{total(branch_inv_rows, 'consultation_billed'):.2f}",
+                'diagnostic_billed': f"{total(branch_inv_rows, 'diagnostic_billed'):.2f}",
+                'collected': f'{collected:.2f}',
+                'refunded': f'{refunded:.2f}',
+                'net_revenue': f'{collected - refunded:.2f}',
+                'outstanding_due': f"{total(branch_inv_rows, 'outstanding_due'):.2f}",
+                'refund_due': f"{total(branch_inv_rows, 'refund_due'):.2f}",
             },
             'by_method': {
-                'CASH': f"{tx_agg['cash_net']:.2f}",
-                'CARD': f"{tx_agg['card_net']:.2f}",
-                'MOBILE': f"{tx_agg['mobile_net']:.2f}",
+                'CASH': f"{total(branch_tx_rows, 'cash_net'):.2f}",
+                'CARD': f"{total(branch_tx_rows, 'card_net'):.2f}",
+                'MOBILE': f"{total(branch_tx_rows, 'mobile_net'):.2f}",
             },
             'by_branch': sorted(branches.values(), key=lambda b: b['branch_name']),
         }

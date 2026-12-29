@@ -7,7 +7,7 @@ from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 
-from clinic.models import Clinic, Doctor, DoctorSchedule
+from clinic.models import Branch, Clinic, Doctor, DoctorSchedule
 
 User = get_user_model()
 
@@ -112,6 +112,37 @@ class ClinicAPITests(APITestCase):
         self.assertEqual(doc_res.status_code, status.HTTP_201_CREATED)
         self.assertTrue(doc_res.data['is_active'])
         self.assertEqual(doc_res.data['clinic_name'], 'SebaSetu Uttara')
+
+    def test_doctor_branch_must_belong_to_doctor_clinic(self):
+        own = Branch.objects.create(clinic=self.clinic, name='Own', code='OWN', address='Dhaka', phone='01700000901')
+        other_clinic = Clinic.objects.create(name='Other Clinic', code='OTH', address='Dhaka', phone='01700000902')
+        other = Branch.objects.create(
+            clinic=other_clinic, name='Other', code='OBR', address='Dhaka', phone='01700000903',
+        )
+        self.client.force_authenticate(user=self.admin)
+        doctor_url = f'/api/v1/doctors/{self.doctor.id}/'
+
+        self.assertEqual(self.client.patch(doctor_url, {'branch': other.id}).status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(self.client.patch(doctor_url, {'branch': own.id}).status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            self.client.patch(doctor_url, {'clinic': other_clinic.id}).status_code, status.HTTP_400_BAD_REQUEST,
+        )
+        self.assertEqual(
+            self.client.patch(f'/api/v1/branches/{own.id}/', {'clinic': other_clinic.id}).status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        new_user = get_user_model().objects.create_user(
+            email='branch.doctor@example.com', password='StrongPass123!', role='DOCTOR',
+        )
+        payload = {
+            'user': new_user.id, 'clinic': other_clinic.id, 'branch': other.id,
+            'specialty': 'ENT', 'qualification': 'MBBS', 'consultation_fee': '500.00',
+        }
+        nested_url = f'/api/v1/clinics/{self.clinic.id}/doctors/'
+        self.assertEqual(self.client.post(nested_url, payload).status_code, status.HTTP_400_BAD_REQUEST)
+        payload['branch'] = own.id
+        self.assertEqual(self.client.post(nested_url, payload).status_code, status.HTTP_201_CREATED)
 
     def test_nested_clinic_doctors_endpoint_lists_only_that_clinic(self):
         other_clinic = Clinic.objects.create(

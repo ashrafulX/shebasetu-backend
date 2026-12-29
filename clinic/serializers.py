@@ -20,6 +20,11 @@ class BranchSerializer(serializers.ModelSerializer):
         fields = ['id', 'clinic', 'clinic_name', 'name', 'code', 'address', 'phone', 'is_active', 'created_at']
         read_only_fields = ['is_active', 'created_at']
 
+    def validate_clinic(self, value):
+        if self.instance and self.instance.doctors.exclude(clinic=value).exists():
+            raise serializers.ValidationError('This branch has doctors, so it cannot move to another clinic.')
+        return value
+
 
 class DoctorScheduleInlineSerializer(serializers.ModelSerializer):
     weekday_name = serializers.CharField(source='get_weekday_display', read_only=True)
@@ -43,6 +48,18 @@ class DoctorSerializer(serializers.ModelSerializer):
             'bio', 'is_active', 'schedules',
         ]
         read_only_fields = ['is_active']
+
+    def validate(self, attrs):
+        branch = attrs.get('branch', getattr(self.instance, 'branch', None))
+        clinic = attrs.get('clinic', getattr(self.instance, 'clinic', None))
+        clinic_id = clinic.pk if clinic else None
+        view = self.context.get('view')
+        if self.instance is None and view is not None and view.kwargs.get('clinic_pk') is not None:
+            # On the nested route the clinic in the URL is the one that gets saved.
+            clinic_id = view.kwargs['clinic_pk']
+        if branch and str(branch.clinic_id) != str(clinic_id):
+            raise serializers.ValidationError({'branch': 'This branch does not belong to the selected clinic.'})
+        return attrs
 
 
 class ScheduleSerializer(serializers.ModelSerializer):

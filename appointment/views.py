@@ -1,11 +1,9 @@
 import hashlib
 import json
-import time as time_mod
 
-from django.http import Http404, HttpResponse, StreamingHttpResponse
+from django.http import Http404, HttpResponse
 from django.utils import timezone
 from django_filters.rest_framework import DjangoFilterBackend
-from drf_yasg import openapi
 from drf_yasg.utils import swagger_auto_schema
 from rest_framework import status
 from rest_framework.decorators import action
@@ -52,27 +50,6 @@ def _etag_response(request, payload):
         response = Response(payload, status=status.HTTP_200_OK)
     response['ETag'] = etag
     response['Cache-Control'] = 'no-cache'
-    return response
-
-
-def _sse_response(event_name, fetch_payload, once=False, max_seconds=25, interval=2):
-    def stream():
-        last_encoded = None
-        deadline = time_mod.monotonic() + max_seconds
-        while True:
-            encoded = json.dumps(fetch_payload(), sort_keys=True, default=str)
-            if encoded != last_encoded:
-                yield f'event: {event_name}\ndata: {encoded}\n\n'
-                last_encoded = encoded
-            else:
-                yield ': keepalive\n\n'
-            if once or time_mod.monotonic() >= deadline:
-                break
-            time_mod.sleep(interval)
-
-    response = StreamingHttpResponse(stream(), content_type='text/event-stream')
-    response['Cache-Control'] = 'no-cache'
-    response['X-Accel-Buffering'] = 'no'
     return response
 
 
@@ -239,18 +216,6 @@ class AppointmentViewSet(ReadOnlyModelViewSet):
         appointment = self.get_object()
         return _etag_response(request, self._live_payload(appointment))
 
-    @swagger_auto_schema(responses={200: openapi.Response('Server-Sent Events appointment stream')})
-    @action(detail=True, methods=['get'])
-    def stream(self, request, pk=None):
-        appointment = self.get_object()
-        once = request.query_params.get('once') in ('1', 'true')
-
-        def fetch():
-            fresh = self.get_queryset().get(pk=appointment.pk)
-            return self._live_payload(fresh)
-
-        return _sse_response('appointment', fetch, once=once)
-
 
 class QueueViewSet(GenericViewSet):
     queryset = DoctorSchedule.objects.select_related('doctor__user', 'doctor__clinic')
@@ -259,13 +224,13 @@ class QueueViewSet(GenericViewSet):
     pagination_class = None
 
     def get_permissions(self):
-        if self.action in ('list', 'display', 'stream'):
+        if self.action in ('list', 'display'):
             return [AllowAny()]
         return super().get_permissions()
 
     def get_queryset(self):
         queryset = super().get_queryset()
-        if is_schema_view(self) or self.action in ('list', 'display', 'stream'):
+        if is_schema_view(self) or self.action in ('list', 'display'):
             return queryset
         user = self.request.user
         if user.is_authenticated and not user.is_superuser and user.role == User.DOCTOR:
@@ -338,12 +303,3 @@ class QueueViewSet(GenericViewSet):
         if not schedule.is_active:
             raise Http404('Schedule not found.')
         return _etag_response(request, self._display_payload(schedule))
-
-    @swagger_auto_schema(responses={200: openapi.Response('Server-Sent Events queue display stream')})
-    @action(detail=True, methods=['get'], permission_classes=[AllowAny])
-    def stream(self, request, pk=None):
-        schedule = self.get_object()
-        if not schedule.is_active:
-            raise Http404('Schedule not found.')
-        once = request.query_params.get('once') in ('1', 'true')
-        return _sse_response('queue', lambda: self._display_payload(schedule), once=once)
