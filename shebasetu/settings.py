@@ -129,7 +129,13 @@ CORS_ALLOW_HEADERS = (*default_headers, 'idempotency-key')
 # Database
 # https://docs.djangoproject.com/en/6.1/ref/settings/#databases
 
-DATABASE_URL = config('DATABASE_URL', default='').strip() or f"sqlite:///{BASE_DIR / 'db.sqlite3'}"
+import os
+
+DATABASE_URL = (
+    os.environ.get('DATABASE_URL')
+    or os.environ.get('POSTGRES_URL')
+    or config('DATABASE_URL', default='')
+).strip() or f"sqlite:///{BASE_DIR / 'db.sqlite3'}"
 
 DATABASES = {
     'default': dj_database_url.parse(
