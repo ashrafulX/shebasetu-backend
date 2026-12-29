@@ -11,6 +11,7 @@ class AppointmentSerializer(serializers.ModelSerializer):
     doctor_name = serializers.CharField(source='doctor.name', read_only=True)
     specialty = serializers.CharField(source='doctor.specialty', read_only=True)
     clinic_name = serializers.CharField(source='clinic.name', read_only=True)
+    branch_name = serializers.CharField(source='branch.name', default=None, read_only=True)
     room = serializers.CharField(source='schedule.room', read_only=True)
     status_label = serializers.CharField(source='get_status_display', read_only=True)
 
@@ -19,7 +20,7 @@ class AppointmentSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'patient', 'patient_name', 'patient_mrn',
             'doctor', 'doctor_name', 'specialty',
-            'clinic', 'clinic_name', 'schedule', 'room',
+            'clinic', 'clinic_name', 'branch_name', 'schedule', 'room',
             'date', 'start_time', 'serial', 'status', 'status_label',
             'reason', 'cancel_reason',
             'checked_in_at', 'called_at', 'completed_at', 'missed_calls',
@@ -113,6 +114,8 @@ class QueueSummarySerializer(serializers.Serializer):
     specialty = serializers.CharField()
     clinic_id = serializers.IntegerField()
     clinic_name = serializers.CharField()
+    branch_id = serializers.IntegerField(allow_null=True)
+    branch_name = serializers.CharField(allow_null=True)
     room = serializers.CharField()
     start_time = serializers.TimeField()
     end_time = serializers.TimeField()

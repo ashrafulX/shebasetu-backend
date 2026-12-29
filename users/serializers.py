@@ -26,10 +26,14 @@ class UserCreateSerializer(UniqueEmailMixin, BaseUserCreateSerializer):
 
 
 class UserSerializer(UniqueEmailMixin, BaseUserSerializer):
+    branch_name = serializers.CharField(source='branch.name', default=None, read_only=True)
+    doctor_id = serializers.IntegerField(source='doctor.id', default=None, read_only=True)
+
     class Meta(BaseUserSerializer.Meta):
         ref_name = 'CustomUser'
         fields = [
             'id', 'email', 'first_name',
             'last_name', 'address', 'phone_number', 'role', 'branch',
+            'branch_name', 'doctor_id',
         ]
         read_only_fields = ['role', 'branch']

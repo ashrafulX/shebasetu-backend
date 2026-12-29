@@ -75,6 +75,8 @@ class SampleLogSerializer(serializers.ModelSerializer):
 class LabItemSerializer(serializers.ModelSerializer):
     order_id = serializers.UUIDField(source='order.id', read_only=True)
     test_name = serializers.CharField(source='test.name', read_only=True)
+    sample_type = serializers.CharField(source='test.sample_type', read_only=True)
+    parameters = serializers.JSONField(source='test.parameters', read_only=True)
     patient_name = serializers.CharField(source='order.patient.full_name', read_only=True)
     patient_mrn = serializers.CharField(source='order.patient.mrn', read_only=True)
     branch_name = serializers.CharField(source='order.branch.name', read_only=True)
@@ -86,7 +88,7 @@ class LabItemSerializer(serializers.ModelSerializer):
     class Meta:
         model = TestOrderItem
         fields = [
-            'id', 'order_id', 'test', 'test_name', 'price',
+            'id', 'order_id', 'test', 'test_name', 'sample_type', 'parameters', 'price',
             'patient_name', 'patient_mrn', 'branch_name',
             'status', 'status_label', 'sample_code',
             'collected_at', 'due_at', 'delivered_at',

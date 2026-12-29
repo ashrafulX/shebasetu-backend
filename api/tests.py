@@ -1094,3 +1094,21 @@ class DoctorAbsenceAndScheduleChangeTests(HospitalFixture, APITestCase):
             'schedule': self.sched_mon.id, 'date': self.next_mon.isoformat(), 'start_time': '16:00',
         }, format='json')
         self.assertEqual((res.status_code, res.data['code']), (409, 'session_closed'))
+
+    def test_people_can_find_their_own_queue(self):
+        me = self._as(self.doc_user).get('/api/auth/users/me/').data
+        self.assertEqual(me['doctor_id'], self.doctor.id)
+        self.assertEqual(self._as(self.patient_user).get('/api/auth/users/me/').data['doctor_id'], None)
+        desk = self._as(self.dhn_staff).get('/api/auth/users/me/').data
+        self.assertEqual(desk['branch_name'], self.dhanmondi.name)
+        queue = next(q for q in self.client.get('/api/queues/').data if q['doctor_id'] == self.doctor.id)
+        self.assertEqual((queue['branch_id'], queue['branch_name']), (self.dhanmondi.id, self.dhanmondi.name))
+
+    def test_browser_may_send_the_payment_header(self):
+        res = self.client.options(
+            '/api/invoices/1/pay/',
+            HTTP_ORIGIN='http://localhost:5173',
+            HTTP_ACCESS_CONTROL_REQUEST_METHOD='POST',
+            HTTP_ACCESS_CONTROL_REQUEST_HEADERS='authorization,content-type,idempotency-key',
+        )
+        self.assertIn('idempotency-key', res['Access-Control-Allow-Headers'])

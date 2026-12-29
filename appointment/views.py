@@ -72,7 +72,7 @@ class AppointmentViewSet(ReadOnlyModelViewSet):
         if is_schema_view(self):
             return Appointment.objects.none()
         queryset = Appointment.objects.select_related(
-            'patient__user', 'doctor__user', 'clinic', 'schedule',
+            'patient__user', 'doctor__user', 'clinic', 'branch', 'schedule',
         )
         user = self.request.user
         if user.is_superuser or user.role == User.ADMIN:
@@ -229,7 +229,7 @@ class AppointmentViewSet(ReadOnlyModelViewSet):
 
 
 class QueueViewSet(GenericViewSet):
-    queryset = DoctorSchedule.objects.select_related('doctor__user', 'doctor__clinic')
+    queryset = DoctorSchedule.objects.select_related('doctor__user', 'doctor__clinic', 'doctor__branch')
     serializer_class = QueueSummarySerializer
     permission_classes = [IsDoctorOrStaff]
     pagination_class = None

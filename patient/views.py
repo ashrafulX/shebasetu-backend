@@ -85,7 +85,7 @@ class PatientViewSet(AuditedWritesMixin, ModelViewSet):
             )
         appointments = list(
             Appointment.objects.filter(patient=patient)
-            .select_related('doctor__user', 'clinic', 'schedule', 'consultation')
+            .select_related('doctor__user', 'clinic', 'branch', 'schedule', 'consultation')
             .order_by('-date', '-start_time')[:50]
         )
         reports = list(
@@ -105,6 +105,7 @@ class PatientViewSet(AuditedWritesMixin, ModelViewSet):
                     'status_label': appt.get_status_display(),
                     'doctor_name': appt.doctor.name,
                     'clinic_name': appt.clinic.name,
+                    'branch_name': appt.branch.name if appt.branch else None,
                     'room': appt.schedule.room,
                     'reason': appt.reason,
                     'consultation': (

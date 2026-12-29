@@ -65,7 +65,7 @@ class AppointmentService:
         try:
             return (
                 Appointment.objects.select_for_update(of=('self',))
-                .select_related('patient__user', 'doctor__user', 'clinic', 'schedule')
+                .select_related('patient__user', 'doctor__user', 'clinic', 'branch', 'schedule')
                 .get(pk=appointment_id)
             )
         except Appointment.DoesNotExist:
@@ -421,7 +421,7 @@ class QueueService:
                 'called_at', 'completed_at', 'requeued_at',
             )
         else:
-            qs = qs.select_related('patient__user', 'doctor__user', 'clinic', 'schedule')
+            qs = qs.select_related('patient__user', 'doctor__user', 'clinic', 'branch', 'schedule')
         return QueueService.compute_state(schedule, target_date, list(qs))
 
     @staticmethod
@@ -454,6 +454,8 @@ class QueueService:
                 'specialty': schedule.doctor.specialty,
                 'clinic_id': schedule.doctor.clinic_id,
                 'clinic_name': schedule.doctor.clinic.name,
+                'branch_id': schedule.doctor.branch_id,
+                'branch_name': schedule.doctor.branch.name if schedule.doctor.branch else None,
                 'room': schedule.room,
                 'start_time': schedule.start_time,
                 'end_time': schedule.end_time,

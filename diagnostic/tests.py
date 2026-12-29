@@ -242,6 +242,7 @@ class DiagnosticAndBranchTests(APITestCase):
         self.assertEqual(start_res.status_code, status.HTTP_200_OK)
         self.assertEqual(start_res.data['status'], TestOrderItem.IN_PROGRESS)
         self.assertEqual(start_res.data['assigned_to_name'], 'Hasan LabTech')
+        self.assertEqual([p['name'] for p in start_res.data['parameters']], ['Hemoglobin', 'WBC'])
 
         # 4. Invalid result values rejected with 400
         bad_res = self.client.post(f'/api/test-items/{item_id}/submit/', {
