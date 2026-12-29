@@ -388,6 +388,19 @@ class BackendHardeningTests(HospitalFixture, APITestCase):
         )
         self.assertEqual(live_304.status_code, status.HTTP_304_NOT_MODIFIED)
 
+    def test_many_messages_are_delivered_with_two_queries(self):
+        from notification.models import OutboxMessage
+        from notification.services import NotificationService
+
+        with self.captureOnCommitCallbacks(execute=False):
+            NotificationService.notify_many([
+                {'patient_id': self.patient.id, 'title': f'Message {n}', 'body': 'x'} for n in range(5)
+            ])
+        ids = list(OutboxMessage.objects.values_list('pk', flat=True))
+        with self.assertNumQueries(4):  # savepoint, read, write, release
+            self.assertEqual(NotificationService.deliver_many(ids), 5)
+        self.assertEqual(NotificationService.deliver_many(ids), 0)
+
     def test_outbox_retry_and_scheduled_jobs_idempotency(self):
         from notification.models import OutboxMessage
         from notification.services import NotificationService

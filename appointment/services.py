@@ -611,6 +611,7 @@ class ConsultationService:
             consultation = Consultation.objects.create(appointment=appointment, recorded_by=actor, **fields)
             AuditService.record(actor, 'consultation.recorded', consultation, branch_id=branch_id)
             return consultation, True
+        consultation.appointment = appointment  # already loaded; the audit label needs it
 
         if version is not None and version != consultation.version:
             raise ConflictError(

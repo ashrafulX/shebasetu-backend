@@ -85,7 +85,7 @@ class NotificationService:
             messages = OutboxMessage.objects.bulk_create(outbox_rows)
             msg_ids = [m.pk for m in messages]
             transaction.on_commit(
-                lambda ids=msg_ids: [NotificationService.deliver(i) for i in ids],
+                lambda ids=msg_ids: NotificationService.deliver_many(ids),
                 robust=True,
             )
         return created
@@ -98,16 +98,30 @@ class NotificationService:
         ])
 
     @staticmethod
-    @transaction.atomic
     def deliver(message_id):
-        message = (
+        return NotificationService.deliver_many([message_id]) == 1
+
+    @staticmethod
+    @transaction.atomic
+    def deliver_many(message_ids):
+        """Sends the pending messages and returns how many went out. Two queries, however many messages."""
+        messages = list(
             OutboxMessage.objects.select_for_update(skip_locked=True, of=('self',))
             .select_related('notification')
-            .filter(pk=message_id, status=OutboxMessage.PENDING)
-            .first()
+            .filter(pk__in=message_ids, status=OutboxMessage.PENDING)
+            .order_by('pk')
         )
-        if not message:
-            return False
+        if not messages:
+            return 0
+        for message in messages:
+            NotificationService._send(message)
+        OutboxMessage.objects.bulk_update(
+            messages, ['status', 'attempts', 'next_attempt_at', 'last_error', 'sent_at'],
+        )
+        return sum(message.status == OutboxMessage.SENT for message in messages)
+
+    @staticmethod
+    def _send(message):
         message.attempts += 1
         try:
             provider_cls = import_string(settings.SMS_PROVIDER)
@@ -128,8 +142,6 @@ class NotificationService:
             message.status = OutboxMessage.SENT
             message.sent_at = timezone.now()
             message.last_error = ''
-        message.save(update_fields=['status', 'attempts', 'next_attempt_at', 'last_error', 'sent_at'])
-        return message.status == OutboxMessage.SENT
 
     @staticmethod
     def deliver_due(limit=100):
@@ -141,4 +153,4 @@ class NotificationService:
             .order_by('next_attempt_at')
             .values_list('pk', flat=True)[:limit]
         )
-        return sum(1 for pk in due_ids if NotificationService.deliver(pk))
+        return NotificationService.deliver_many(due_ids)
